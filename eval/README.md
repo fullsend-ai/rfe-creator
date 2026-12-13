@@ -188,7 +188,9 @@ Both configs declare a `reward:` block. It is the harness's single per-case rewa
 composition, so it is what every consumer of a per-case reward reads: Harbor's
 `reward.json` (`agent_eval/harbor/reward.py`), the `/eval-run` HTML report's Per-Case Reward
 Overview (which appears once a `reward:` key exists, so first with this block), the
-eval-anova composite and, by default, cap-evolve rollouts (see
+eval-anova composite and, by default, the rollouts of agent-eval-harness's own cap-evolve
+engine, `agent-eval-capevolve`, but not those of the `rfe_creator` adapter in
+skillberry-ai/cap-evolve, which composes its own reward (see
 [Optimization](#optimization-cap-evolve) below). The structural checks held at 1.0 (`files_exist`,
 `frontmatter_valid`, `run_report_exists`, `recommendation_consistency`,
 `revision_flag_consistency`, `needs_attention_expectation`, `pipeline_flow`) gate it, and it is
@@ -207,15 +209,29 @@ threshold.
 
 ##### Optimization (cap-evolve)
 
-cap-evolve's intake (`agent_eval/optimize/intake.py` `run_intake`) uses a config's own
+Two cap-evolve integrations score this benchmark, and they treat the block differently:
+
+- **skillberry-ai/cap-evolve's `rfe_creator` benchmark adapter**
+  (`benchmarks/rfe_creator/template/adapter.py`). It runs `python -m agent_eval.harbor.reward`
+  on each rollout for the per-judge verdicts, then composes the optimization reward itself
+  (`compose_reward`: gate checks, per-check penalties and a quality mean, with the judges' own
+  `score_range`). The harness's value, which is this block's, is only recorded
+  (`raw.harness_reward`). So neither this block nor the override configs below change that
+  adapter's objective; its composition, including how it weighs the provisional judges, is
+  defined and reviewed in the adapter (skillberry-ai/cap-evolve#1015).
+- **agent-eval-harness's own engine, `agent-eval-capevolve`** (`agent_eval/engines/capevolve`).
+  The rest of this section is about this one.
+
+Its intake (`agent_eval/optimize/intake.py` `run_intake`) uses a config's own
 `reward:` block whenever it has one, and synthesizes a reward only for a config without one:
-every judge but `pairwise` at weight 1.0, `gate: false`. So with this block, **a cap-evolve run
-on `eval.yaml` or `eval-initiative.yaml` optimizes the gated composition above by default**: a
+every judge but `pairwise` at weight 1.0, `gate: false`. So with this block, **an
+`agent-eval-capevolve` run on `eval.yaml` or `eval-initiative.yaml` optimizes the gated
+composition above by default**: a
 rollout that trips one of the seven structural checks scores 0.0 on that case, where before it
 lost only that check's share of an equal-weight sum. That is intended: the gate is the same
 contract the suite holds at 1.0.
 
-To keep cap-evolve's own objective instead, opt out explicitly: point it at the override
+To keep the engine's own objective instead, opt out explicitly: point it at the override
 config for the type, which `extends:` the generated config and replaces only `reward:` with that
 equal-weight, ungated composition (the dataset, judges, thresholds and models stay the base's):
 

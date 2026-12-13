@@ -1,9 +1,11 @@
-# Explicit opt-out of the eval-initiative.yaml reward: block for cap-evolve optimization.
+# Explicit opt-out of the eval-initiative.yaml reward: block for agent-eval-harness's own cap-evolve
+# engine (agent-eval-capevolve). skillberry-ai/cap-evolve's rfe_creator adapter composes its
+# own reward and is unaffected by either file (eval/README.md "Optimization (cap-evolve)").
 #
 # eval-initiative.yaml declares a reward: block (eval/README.md "Reward"). It is the harness's single
-# per-case composition, and cap-evolve's intake uses a config's own block whenever it has one,
+# per-case composition, and the engine's intake uses a config's own block whenever it has one,
 # so by default every rollout is scored by the 7-check hard gate times
-# 0.75 quality + 0.25 revision_quality. Point cap-evolve at this file instead to keep its own
+# 0.75 quality + 0.25 revision_quality. Point the engine at this file instead to keep its own
 # objective: the equal-weight, ungated composition its intake synthesizes for a config
 # WITHOUT a reward: block (agent_eval/optimize/intake.py propose_reward: every judge but
 # pairwise at 1.0, gate false), so the optimization objective is chosen, never changed

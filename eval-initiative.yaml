@@ -1615,12 +1615,13 @@ judges:
 
 # The harness's single per-case reward composition: Harbor's reward.json
 # (agent_eval/harbor/reward.py), the /eval-run report's Per-Case Reward Overview, eval-anova
-# and, by default, cap-evolve rollouts (its intake uses a config's own reward: block and
-# synthesizes one only when there is none). The 7-check hard gate is intended everywhere,
-# optimization included: a rollout that trips a structural check scores 0.0 on that case.
-# To optimize against cap-evolve's own equal-weight, ungated composition instead, pass
+# and, by default, agent-eval-harness's own agent-eval-capevolve rollouts (its intake uses a
+# config's own reward: block and synthesizes one only when there is none). The 7-check hard
+# gate is intended there too: a rollout that trips a structural check scores 0.0 on that
+# case. To optimize against that engine's own equal-weight, ungated composition instead, pass
 # --config eval/optimize/<type>-equal-weight.yaml explicitly (eval/README.md "Optimization
-# (cap-evolve)").
+# (cap-evolve)"). skillberry-ai/cap-evolve's rfe_creator adapter composes its own reward
+# from the per-judge verdicts and only records this one.
 # Declared so that the judges added without a threshold (evidence_fidelity,
 # first_review_expectation, self_score_calibration) do not gate it: the harness default
 # zeros the reward on ANY failed pass/fail judge. gate: false, so the formula gates on the
