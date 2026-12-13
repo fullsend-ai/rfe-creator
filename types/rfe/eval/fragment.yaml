@@ -55,8 +55,9 @@ calibration:
     market positioning, analyst references or competitive gaps, with no customer-level
     evidence; 2 = named customer accounts, specific revenue or deal impact, or a
     strategic investment with a clear causal chain to this capability. Take stated
-    evidence at face value. An RFE that honestly says it has no customer evidence is
-    warranted WHY 0 here.
+    evidence at face value. An RFE whose justification is the problem itself, with no
+    segment, market, analyst or competitive reference, is warranted WHY 0 here even when
+    it says so honestly; a generic segment or competitive gap without named accounts is 1.
   extra_checks: ""
 revision:
   assessments: |

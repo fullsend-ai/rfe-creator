@@ -745,8 +745,10 @@ The template language is deliberately tiny (the script's docstring is the refere
 `${type.<dotted>}` / `${fragment.<dotted>}` / `${gen.<name>}` inline, a placeholder alone on its
 line is a block slot rendered at that indentation (an empty value removes the line), `#@` lines
 are skeleton-only. Generation fails — and writes nothing — on an unresolved placeholder, an
-unused fragment key, invalid YAML, a `check:` that does not compile, or a threshold naming a judge
-the config does not define (so a copied `rfe_quality` threshold under a new type is caught).
+unused fragment key, invalid YAML, a `check:` that does not compile, a threshold naming a judge
+the config does not define (a `<type>_quality` threshold copied under another type's name is
+caught; rfe's own is provisional and commented out until a baseline with the configured judge
+model exists), or a `reward.formula` that reads names that are not judges.
 Derived values (`${gen.*}`) are projections of the descriptor: `<type>-speedrun`,
 `<local_prefix>{n:03d}`, the score-field list, `<type>_quality` (for a member of a type family the run name and the judge key take the FAMILY's name (the `--type` argument stays the member's own name, which always resolves) —
 `generate_eval_config.eval_stem` — and the header names both files), the extra-field enum checks and

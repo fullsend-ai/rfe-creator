@@ -151,20 +151,45 @@ notes and still set the flag false, while the parallel dry run of the same slot 
 | `rfe_quality` | LLM | RFE content quality, 0-2 per criterion (WHAT/WHY/HOW/task/scope), 0-10 total; WHY graded against the case input (an honest "no evidence" is not penalized; evidence neither the input nor the item's feasibility notes contain, a hedged example included, scores 0); shown only the task files and the item's feasibility notes, never the review's score table; an Archived split parent is ignored for its children, which are attributed to the case only in case mode; 3 samples, median; **provisional, no `min_mean`** until a baseline with the configured judge model (see [Scale change](#scale-change-and-baselines)) |
 | `revision_quality` | LLM | Revision improvement + content preservation |
 | `evidence_fidelity` | LLM | Diagnostic pass/fail: no customer, business number, quote or incident the input does not contain (the item's feasibility notes may source technical facts only; a hedged or illustrative example that names one is a claim; only `[NEEDS: ...]`/`TBD`-style placeholders are not). "Never invent evidence" is a rule of the revise prompts only: the create guidance asks for named customers, so a create-time draft that pads its WHY and passes first review fails here, which is why the judge has no threshold and stays out of the reward for now; shown only the task files and the item's feasibility notes |
-| `self_score_calibration` | LLM | Diagnostic, no threshold, out of the reward: criteria (0-5) where the pipeline's own final scores match what its own assess rubric warrants (for WHY the rubric's evidence ladder, so an honest no-evidence item is warranted 0 here, unlike in the content judge); kept out of the quality judge, where grading it pushed optimized pipelines to lower their own scores |
+| `self_score_calibration` | LLM | Diagnostic, no threshold, out of the reward: criteria (0-5) where the pipeline's own final scores match what its own assess rubric warrants (for WHY the rubric's evidence ladder: an RFE whose justification is the problem itself, with no segment, market, analyst or competitive reference, is warranted 0 here even when it says so honestly, unlike in the content judge; a generic segment or competitive gap without named accounts is 1); kept out of the quality judge, where grading it pushed optimized pipelines to lower their own scores |
 | `pairwise` | LLM | Blind A/B comparison (only with `--baseline`) |
 
-On a 33-case × 3-trial run of the current pipeline (2026-11-30, GLM 5.3 runner; 8 of the cases
-carry an applicable label), `first_review_expectation` failed only on Initiative `case-005` (its
-`split` label: the current pipeline submits the item unsplit, the follow-up target) and on RFE
-`case-027` in the trials where the misfiled item was not held as `reclassify`. Initiative
-`case-012` no longer carries a `revise` label: since #188 forwarded its requester context it
-drafts at 7 and is not revised.
+`first_review_expectation` applies to 14 of the 52 shipped cases: those with a non-null
+`expected_scores` entry, an `expected_pass` or an `expected_recommendation`, not counting
+`revise` / `expected_pass: false` on `revision-expected` cases. They are RFE `case-026`,
+`case-027`, `case-029` and Initiative `case-003`, `case-005`, `case-007`, `case-013`,
+`case-016`, `case-017`, `case-018`, `case-019`, `case-020`, `case-021`, `case-022`.
+
+The only run scored with the check so far (2026-11-30: the 2026-11-25 cap-evolve seed
+trajectories, GLM 5.3 runner, re-judged with Sonnet 5.5, scored with the check as it stood on
+that date) covered 33 of the 52 cases × 3 trials: 18 RFE and 15 Initiative. **8 of the 14
+applicable cases were in it**: RFE `case-027` and Initiative `case-003`, `case-005`,
+`case-007`, `case-013`, `case-018`, `case-020`, `case-021`. On those 24 trials it passed 19.
+It failed Initiative `case-005` on 3 of 3 (its `split` label; the current pipeline submits the
+item unsplit, the follow-up target) and RFE `case-027` on 2 of 3 (the trials where the misfiled
+item was not held as `reclassify`). The other 6 applicable cases (RFE `case-026`, `case-029`;
+Initiative `case-016`, `case-017`, `case-019`, `case-022`) have no scored trial yet, so the
+check's first threshold should come from a run over both full datasets. Initiative `case-012`
+no longer carries a `revise` label: since #188 forwarded its requester context it drafts at 7
+and is not revised.
+
+**Split parents in batch mode.** In batch mode (the CI mode) split children get ids after the
+batch and are attributed to no case, so a split case shows the content judges only its
+Archived parent. The quality judge then scores that parent and gives it right-sizing 2 by
+construction, and no structural check ties a `split` to a right-sizing deficit: in batch mode
+right-sizing is **not measured** for a split parent, and the batch quality mean credits any
+split. Harbor trials (one case per sandbox) and case mode do see the children and score them,
+ignoring the parent. This scoring is deliberate for now; a split that should not have happened
+shows up in `first_review_expectation` on a labelled case, not in quality.
 
 #### Reward
 
-Both configs declare a `reward:` block for Harbor's per-case `reward.json`
-(`agent_eval/harbor/reward.py`): the structural checks held at 1.0 (`files_exist`,
+Both configs declare a `reward:` block. It is the harness's single per-case reward
+composition, so it is what every consumer of a per-case reward reads: Harbor's
+`reward.json` (`agent_eval/harbor/reward.py`), the `/eval-run` HTML report's Per-Case Reward
+Overview (which appears once a `reward:` key exists, so first with this block), the
+eval-anova composite and, by default, cap-evolve rollouts (see
+[Optimization](#optimization-cap-evolve) below). The structural checks held at 1.0 (`files_exist`,
 `frontmatter_valid`, `run_report_exists`, `recommendation_consistency`,
 `revision_flag_consistency`, `needs_attention_expectation`, `pipeline_flow`) gate it, and it is
 `0.75 × quality + 0.25 × revision_quality`, each normalized over its own `score_range`, with
@@ -175,8 +200,38 @@ partly error keeps the median (`median_low`) of the samples that scored; a judge
 (it errored, or every sample did) leaves its name undefined and the case scores 0.0, as an
 unscored trial. The provisional judges are not in the formula, so their failures and errors
 never move it. `test_reward_behaviour` pins this against the harness's rules (checked on
-agent-eval-harness 1.70.0). cap-evolve does not read this block:
-its adapter composes its own reward.
+agent-eval-harness 1.70.0 and 1.72.0). `architecture_context_used` stays outside the gate: it
+is a process check on transcript capture, which a Harbor trial may lack, and the Initiative
+config holds it at 0.85, not 1.0; the local runner enforces it at suite level through its
+threshold.
+
+##### Optimization (cap-evolve)
+
+cap-evolve's intake (`agent_eval/optimize/intake.py` `run_intake`) uses a config's own
+`reward:` block whenever it has one, and synthesizes a reward only for a config without one:
+every judge but `pairwise` at weight 1.0, `gate: false`. So with this block, **a cap-evolve run
+on `eval.yaml` or `eval-initiative.yaml` optimizes the gated composition above by default**: a
+rollout that trips one of the seven structural checks scores 0.0 on that case, where before it
+lost only that check's share of an equal-weight sum. That is intended: the gate is the same
+contract the suite holds at 1.0.
+
+To keep cap-evolve's own objective instead, opt out explicitly: point it at the override
+config for the type, which `extends:` the generated config and replaces only `reward:` with that
+equal-weight, ungated composition (the dataset, judges, thresholds and models stay the base's):
+
+```
+agent-eval-capevolve --config eval/optimize/rfe-equal-weight.yaml ...
+agent-eval-capevolve --config eval/optimize/initiative-equal-weight.yaml ...
+```
+
+The override is never picked up implicitly: `/eval-run`, eval-anova and Harbor keep the
+generated config's block unless they are pointed at the override too, and an optimization
+report should name which config it ran. `test_optimize_override_*` in
+`tests/test_eval_first_review_judge.py` pins each override's weights to its base config's
+judges, so a judge added to the skeleton without a matching weight fails CI. Checked against
+agent-eval-harness 1.72.0: intake on the override keeps its 15 equal weights; a rollout that
+fails `pipeline_flow` with everything else passing scores 0.92 there and 0.0 on the base
+config.
 
 #### Scale change and baselines
 

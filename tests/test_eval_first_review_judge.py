@@ -8,6 +8,7 @@ The check body lives inline in both ``eval.yaml`` and ``eval-initiative.yaml`` (
 (``def _check(outputs): <indented body>``).
 """
 
+import ast
 import glob
 import os
 import re
@@ -88,7 +89,8 @@ def test_both_configs_identical_apart_from_dirs_and_criteria():
 
 def test_no_label_is_not_checked():
     passed, msg = _run(_outputs({}, before_scores=PASSING))
-    assert passed is True and "no first-review label" in msg
+    # the phrase the description and README tell a reader to grep judges.json for
+    assert passed is True and msg.startswith("not checked: no first-review label")
 
 
 def test_expected_scores_compare_exactly():
@@ -156,6 +158,16 @@ def test_expected_pass_uses_the_first_review():
         ("reclassify", {"recommendation": "reclassify"}, True),
         ("reclassify", {"recommendation": "submit", "auto_revised": False}, False),
         ("reclassify", {"recommendation": "revise", "auto_revised": True}, False),
+        # a verdict a RE-review reached is not the first review's: split_collect.py records
+        # nothing on a revised item, so a revised item's final split or reclassify fails
+        ("split", {"recommendation": "split", "auto_revised": True}, False),
+        ("reclassify", {"recommendation": "reclassify", "auto_revised": True}, False),
+        # ... while a verdict recorded before the rewrite still counts after a revision
+        (
+            "split",
+            {"recommendation": "revise", "before_recommendation": "split", "auto_revised": True},
+            True,
+        ),
     ],
 )
 def test_expected_recommendation(rec, fm, ok):
@@ -294,7 +306,33 @@ def test_check_criteria_list_is_the_descriptors(typ):
 
 # ---- the LLM judges ------------------------------------------------------------------------
 
-FILTERED = "{% for path, text in outputs.files.items() if path.startswith("
+FILTERED = "{% for path, text in outputs.files.items() if (path.startswith("
+
+
+def _filtered_loop(prompt):
+    start = prompt.index("{% for path, text in outputs.files.items()")
+    return prompt[start : prompt.index("{% endfor %}", start) + len("{% endfor %}")]
+
+
+@pytest.mark.parametrize("judge_name", ["quality", "evidence_fidelity"])
+@pytest.mark.parametrize("typ", sorted(CONFIGS))
+def test_content_judges_render_the_task_files_and_feasibility_notes_only(typ, judge_name):
+    jinja2 = pytest.importorskip("jinja2")
+    path, quality, reviews, tasks, prefix = CONFIGS[typ]
+    prompt = _judge(path, quality if judge_name == "quality" else judge_name)["prompt"]
+    files = {
+        f"{tasks}/{prefix}-001.md": "TASK-BODY",
+        # companions a revision or a Jira-sourced batch leaves next to the task file
+        f"{tasks}/{prefix}-001-removed-context.md": "REMOVED-MD",
+        f"{tasks}/{prefix}-001-removed-context.yaml": "REMOVED-YAML",
+        f"{tasks}/{prefix}-001-comments.md": "COMMENTS",
+        f"{reviews}/{prefix}-001-review.md": "REVIEW-TABLE",
+        f"{reviews}/{prefix}-001-feasibility.md": "FEASIBILITY",
+    }
+    rendered = jinja2.Template(_filtered_loop(prompt)).render(outputs={"files": files})
+    assert "TASK-BODY" in rendered and "FEASIBILITY" in rendered
+    for leaked in ("REMOVED-MD", "REMOVED-YAML", "COMMENTS", "REVIEW-TABLE"):
+        assert leaked not in rendered, leaked
 
 
 def _labels(typ):
@@ -349,6 +387,13 @@ def test_fidelity_and_calibration_judges(typ):
     assert "as the pipeline's assess rubric does" in cal["prompt"]
     assert "warranted WHY 0 here" in cal["prompt"]
     assert "is not penalized for that" not in cal["prompt"]
+    # each item is compared with its own review, and an all-Archived listing has a target
+    flat = " ".join(cal["prompt"].split())
+    assert "that item's own review" in flat and "never another item's" in flat
+    assert "when every task file shown is Archived" in flat
+    if typ == "rfe":
+        # the assess rubric's Y=1: a generic segment without named accounts is not a 0
+        assert "a generic segment or competitive gap without named accounts is 1" in flat
     assert "samples" not in _judge(path, "revision_quality")
     thresholds = _config(path)["thresholds"]
     # no gate yet: provisional until a baseline is scored with them
@@ -371,30 +416,56 @@ def test_reward_gates_on_the_structural_checks_only(typ):
         assert name in names and _config(path)["thresholds"][name] == {"min_pass_rate": 1.0}
 
 
+# agent_eval.harbor.reward._SAFE_FUNCS
+_REWARD_FUNCS = {
+    "min": min,
+    "max": max,
+    "abs": abs,
+    "round": round,
+    "sum": sum,
+    "len": len,
+    "mean": lambda xs: sum(xs) / len(xs) if xs else 0.0,
+}
+
+
 def _harbor_reward(path, per_judge):
     """The reward agent_eval.harbor.reward.compute_reward_from_config gives an expression
-    formula with gate false: each judge with a value becomes a variable (bool 1.0/0.0,
-    numeric normalized over its own score_range), a judge without one (errored, or every
-    sample errored) is left undefined, and a formula that fails to evaluate scores 0.0.
-    Re-implemented here so CI needs no harness install; checked against harness 1.70.0."""
+    formula with gate false, re-implemented so CI needs no harness install (checked against
+    harness 1.70.0 and 1.72.0). Mirrored: a judge with a bool value is 1.0/0.0; a numeric one
+    is normalized over its own score_range, else the reward's score_range, else [1, 5]
+    (_resolve_range); a judge with no value or a non-numeric one is left undefined; the
+    formula's statements are split by the AST, the last one is the reward, the harness's
+    function set is available, any exception scores 0.0, and the result is clamped to [0, 1].
+    Not mirrored (no shipped formula reaches them): the harness's AST allow-list of node
+    types, its `raw` judges, and the `weighted` and single-`judge` modes."""
     cfg = _config(path)
+    reward_cfg = cfg["reward"]
+    fallback = reward_cfg.get("score_range") or [1, 5]
     ranges = {j["name"]: j["score_range"] for j in cfg["judges"] if j.get("score_range")}
     env = {}
     for name, value in per_judge.items():
-        if value is None:
-            continue
         if isinstance(value, bool):
             env[name] = 1.0 if value else 0.0
-        else:
-            lo, hi = ranges[name]
-            env[name] = max(0.0, min(1.0, (value - lo) / (hi - lo)))
-    env.update(min=min, max=max)
-    *setup, last = cfg["reward"]["formula"].strip().splitlines()
+        elif isinstance(value, (int, float)):
+            lo, hi = ranges.get(name, fallback)
+            env[name] = max(0.0, min(1.0, (value - lo) / (hi - lo))) if hi != lo else 0.0
+    env.update(_REWARD_FUNCS)
+    tree = ast.parse(reward_cfg["formula"].strip())
+    *setup, last = tree.body
     try:
-        exec("\n".join(setup), {"__builtins__": {}}, env)  # noqa: S102 - repo config
-        return max(0.0, min(1.0, eval(last, {"__builtins__": {}}, env)))  # noqa: S307
-    except NameError:
+        if setup:
+            module = ast.Module(body=setup, type_ignores=[])
+            exec(compile(module, "<reward>", "exec"), {"__builtins__": {}}, env)  # noqa: S102
+        expr = ast.Expression(body=last.value)
+        value = eval(compile(expr, "<reward>", "eval"), {"__builtins__": {}}, env)  # noqa: S307
+        return max(0.0, min(1.0, float(value)))
+    except Exception:  # the harness warns on stderr and scores 0.0
         return 0.0
+
+
+def _norm(path, name, value):
+    lo, hi = next(j["score_range"] for j in _config(path)["judges"] if j["name"] == name)
+    return (value - lo) / (hi - lo)
 
 
 @pytest.mark.parametrize("typ", sorted(CONFIGS))
@@ -407,7 +478,12 @@ def test_reward_behaviour(typ):
     def reward(**overrides):
         return round(_harbor_reward(path, {**base, **overrides}), 4)
 
-    assert reward() == 0.85  # 0.75 * 8/10 + 0.25 * (5-1)/4
+    def expect(q, rev):
+        return round(
+            0.75 * _norm(path, quality, q) + 0.25 * _norm(path, "revision_quality", rev), 4
+        )
+
+    assert reward() == expect(8, 5) == 0.85
     # the provisional judges never move it, whether they fail, score 0 or error
     assert (
         reward(evidence_fidelity=False, first_review_expectation=False, self_score_calibration=0)
@@ -425,14 +501,48 @@ def test_reward_behaviour(typ):
         == 0.85
     )
     # the quality judge (no min_mean yet) drives it ...
-    assert reward(**{quality: 2}) == 0.4
-    assert reward(**{quality: 0}) == 0.25
+    assert reward(**{quality: 2}) == expect(2, 5) == 0.4
+    assert reward(**{quality: 0}) == expect(0, 5) == 0.25
     # ... and an unscored quality (every sample errored) is an unscored trial
     assert reward(**{quality: None}) == 0.0
     assert reward(revision_quality=None) == 0.0
     # a structural gate that fails or errors zeros it
     assert reward(pipeline_flow=False) == 0.0
     assert reward(files_exist=None) == 0.0
+
+
+OVERRIDES = {
+    "rfe": os.path.join(REPO_ROOT, "eval", "optimize", "rfe-equal-weight.yaml"),
+    "initiative": os.path.join(REPO_ROOT, "eval", "optimize", "initiative-equal-weight.yaml"),
+}
+
+
+@pytest.mark.parametrize("typ", sorted(CONFIGS))
+def test_optimize_override_is_cap_evolves_own_composition(typ):
+    # eval/README.md "Optimization (cap-evolve)": the explicit opt-out restores the reward
+    # cap-evolve's intake synthesizes for a config without one (propose_reward: every judge
+    # but pairwise at 1.0, gate false), over the unchanged base config
+    base_path = CONFIGS[typ][0]
+    raw = _config(OVERRIDES[typ])
+    extends = os.path.join(os.path.dirname(OVERRIDES[typ]), raw["extends"])
+    assert os.path.normpath(extends) == os.path.normpath(base_path)
+    assert set(raw) == {"extends", "reward"}, "the override replaces reward: and nothing else"
+    judges = [j["name"] for j in _config(base_path)["judges"] if j["name"] != "pairwise"]
+    assert raw["reward"] == {
+        "formula": "weighted",
+        "gate": False,
+        "weights": {name: 1.0 for name in judges},
+    }
+    assert list(raw["reward"]["weights"]) == judges, "same order as the base's judges"
+
+
+@pytest.mark.parametrize("typ", sorted(CONFIGS))
+def test_optimize_override_is_opt_in_only(typ):
+    # the generated configs keep the gated block; nothing extends the override implicitly
+    base = _config(CONFIGS[typ][0])
+    assert "gate = min([" in base["reward"]["formula"]
+    for profile in glob.glob(os.path.join(REPO_ROOT, "eval-profiles", "*.yaml")):
+        assert "eval/optimize" not in open(profile).read(), profile
 
 
 def test_initiative_verdict_checks_moved_to_calibration():

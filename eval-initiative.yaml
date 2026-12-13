@@ -1058,12 +1058,15 @@ judges:
       before_scores) and expected_recommendation (revise: auto-revised or a revise
       recommendation; split: the first review said split, read from the review's
       before_recommendation, which split_collect.py writes before it rewrites a no-split
-      or childless split to revise, and which survives re-reviews; it lives on the case's
-      own review file, so batch mode, where split children are attributed to no case,
-      grades it the same, with no reliance on task-file counts or child ordering;
+      or childless split to revise, and which survives re-reviews, or a split still
+      standing on a never-revised item (a split after a revision is a re-review's); it
+      lives on the case's own review file, so batch mode, where split children are
+      attributed to no case, grades it the same, with no reliance on task-file counts or
+      child ordering;
       reject: a reject recommendation with no revision; submit: submitted without
-      revision; reclassify: a reclassify recommendation, which the pipeline holds, so
-      the first review is the final one). An unknown expected_recommendation fails
+      revision; reclassify: a reclassify recommendation on a never-revised item, which
+      the pipeline holds, so the first review is the final one; a flag raised only at a
+      re-review does not count). An unknown expected_recommendation fails
       loudly. These labels describe the first review (eval/README.md). On a case tagged
       revision-expected, expected_pass false and expected_recommendation revise are
       revision_coverage's to test (a first review that passes never revises), so they
@@ -1071,7 +1074,8 @@ judges:
       stay, since they test WHICH criterion the first review caught. The reviewed item
       is the lowest-id review. A case without any of these labels is not checked, and
       neither is a case whose annotations do not reach the judge (a Harbor trial ships
-      no annotations.yaml: there this check always reports "not checked").
+      no annotations.yaml: there this check always passes with "not checked: no
+      first-review label applies to this case").
     check: |
       import yaml
 
@@ -1086,7 +1090,7 @@ judges:
       if revision_expected and want_rec == "revise":
           want_rec = None
       if not want_scores and want_pass is None and not want_rec:
-          return (True, "no first-review label applies to this case")
+          return (True, "not checked: no first-review label applies to this case")
       known = ("revise", "split", "reject", "submit", "reclassify")
       if want_rec and want_rec not in known:
           return (False, f"unknown expected_recommendation {want_rec!r} (known: {', '.join(known)})")
@@ -1137,10 +1141,13 @@ judges:
           first_rec = fm.get("before_recommendation") or final
           got = {
               "revise": revised or first_rec in ("revise", "autorevise_reject"),
-              "split": first_rec == "split",
+              # a split recorded before the rewrite, or one still standing on an item that
+              # was never revised: split_collect.py records nothing on a revised item, so
+              # there a final split is a re-review's verdict, not the first review's
+              "split": fm.get("before_recommendation") == "split" or (final == "split" and not revised),
               "reject": first_rec == "reject" and not revised,
               "submit": first_rec == "submit" and not revised,
-              "reclassify": first_rec == "reclassify",
+              "reclassify": first_rec == "reclassify" and not revised,
           }[want_rec]
           line = (
               f"recommendation: expected {want_rec}; first review {first_rec}, "
@@ -1322,13 +1329,20 @@ judges:
       Score the produced Initiative content against the 5 rubric
       criteria, 0-2 each (0-10 in total). Content only: whether the pipeline's own
       review scores are accurate is self_score_calibration's question, not this judge's, and
-      the judge is shown only the task files and this item's feasibility notes, never the
-      review's score table. Evidence is judged against the case input: the pipeline cannot
-      know more than it was told. A split parent (status Archived) is ignored and its
-      children are scored, which happens only in case mode: in batch mode split children
-      get ids after the batch and are attributed to no case. Sampled 3 times; the reported
-      value is the median. The score is the rationale's TOTAL line (score_from_rationale):
-      the judge model has been seen to write a full 9/10 rubric and then a score field of 0.
+      the judge is shown only the task .md files (not their -comments.md /
+      -removed-context companions) and this item's feasibility notes, never the review's
+      score table. Evidence is judged against the case input: the pipeline cannot know more
+      than it was told. A split parent (status Archived) is ignored and its children are
+      scored, which happens only in case mode. In batch mode (the CI mode) split children
+      get ids after the batch and are attributed to no case, so the parent is the only task
+      file shown and is given right-sizing 2 by construction: right-sizing is not measured
+      for a split parent there (eval/README.md). Sampled 3 times; the reported value is the
+      median. The judge model has been seen to write a full 9/10 rubric and then a score
+      field of 0. score_from_rationale asks the harness to take the rationale's TOTAL line
+      instead, but only a harness that supports the key does so (agent-eval-harness PR
+      #357, unreleased; every release so far drops the key at load): on released harnesses
+      the structured score field is the recorded value, and the 3-sample median absorbs a
+      single slip.
       Scale 0-10 since this judge replaced the 1-5 holistic one: means from
       earlier runs are not comparable (eval/README.md).
     score_range:
@@ -1346,7 +1360,7 @@ judges:
 
       Here are the produced Initiative file(s) and this item's feasibility notes:
 
-      {% for path, text in outputs.files.items() if path.startswith('artifacts/initiatives/') or path.endswith('-feasibility.md') %}
+      {% for path, text in outputs.files.items() if (path.startswith('artifacts/initiatives/') and path.endswith('.md') and not path.endswith('-comments.md') and not path.endswith('-removed-context.md')) or path.endswith('-feasibility.md') %}
       ### {{ path }}
 
       {{ text }}
@@ -1490,7 +1504,7 @@ judges:
 
       Here are the produced Initiative file(s) and this item's feasibility notes:
 
-      {% for path, text in outputs.files.items() if path.startswith('artifacts/initiatives/') or path.endswith('-feasibility.md') %}
+      {% for path, text in outputs.files.items() if (path.startswith('artifacts/initiatives/') and path.endswith('.md') and not path.endswith('-comments.md') and not path.endswith('-removed-context.md')) or path.endswith('-feasibility.md') %}
       ### {{ path }}
 
       {{ text }}
@@ -1527,11 +1541,14 @@ judges:
       (scores.what/why/scope/open_to_how/right_sized, each 0-2) match what the Initiative
       content warrants, as the number of criteria (0-5) the pipeline scored
       exactly right. "Warranted" follows the pipeline's own assess rubric (for WHY that
-      is the rubric's evidence ladder, under which an honest no-evidence item scores
-      0), not the content judge's input-relative WHY. Kept apart from initiative_quality
+      is the rubric's evidence ladder, under which an item with no evidence of the
+      kind the rubric asks for scores 0 even when it says so honestly; the type's
+      calibration.why_rule restates the ladder), not the content judge's input-relative WHY. Kept apart from initiative_quality
       on purpose: graded inside the
       quality score, it pushed optimized pipelines to lower their own scores, which left
-      review tables inconsistent and triggered needless splits.
+      review tables inconsistent and triggered needless splits. score_from_rationale
+      (the MATCHES line) applies only on a harness that supports the key (agent-eval-harness
+      PR #357, unreleased); released harnesses record the structured score field.
     score_range:
       - 0
       - 5
@@ -1549,10 +1566,14 @@ judges:
       {{ outputs }}
 
       The review file(s) under artifacts/initiative-reviews/ carry the pipeline's final rubric
-      scores in their frontmatter (scores.what/why/scope/open_to_how/right_sized, each 0-2). For the
-      Initiative under artifacts/initiatives/ (the first one whose frontmatter status
-      is not Archived, when there are several), score each criterion 0-2 yourself against
-      these criteria, as the pipeline's own rubric scores them:
+      scores in their frontmatter (scores.what/why/scope/open_to_how/right_sized, each 0-2). Pick the
+      Initiative under artifacts/initiatives/ to check: the first task file whose
+      frontmatter status is not Archived, or, when every task file shown is Archived (a split
+      parent whose children are not shown), that parent. Compare it with that item's own
+      review, `artifacts/initiative-reviews/<ID>-review.md` for the same <ID>, never another item's
+      (after a split the listing holds the parent's and the children's reviews). Score each
+      criterion 0-2 yourself against these criteria, as the pipeline's own rubric scores
+      them:
       - WHAT: Have a clear objective — specific, measurable, achievable
       - WHY: Present an evidence-based problem statement — concrete pain points,
         data-driven justification
@@ -1592,11 +1613,19 @@ judges:
     description: Blind A/B comparison of Initiative pipeline output quality across runs
     prompt_file: types/initiative/eval/pairwise-judge.md
 
-# Harbor's per-case reward (agent_eval/harbor/reward.py). Declared so that the judges added
-# without a threshold (evidence_fidelity, first_review_expectation, self_score_calibration)
-# do not gate it: the harness default zeros the reward on ANY failed pass/fail judge.
-# gate: false, so the formula gates on the hard structural checks itself (each 1.0 or 0.0);
-# a judge that errored leaves its name undefined and the case scores 0.0, as unscored.
+# The harness's single per-case reward composition: Harbor's reward.json
+# (agent_eval/harbor/reward.py), the /eval-run report's Per-Case Reward Overview, eval-anova
+# and, by default, cap-evolve rollouts (its intake uses a config's own reward: block and
+# synthesizes one only when there is none). The 7-check hard gate is intended everywhere,
+# optimization included: a rollout that trips a structural check scores 0.0 on that case.
+# To optimize against cap-evolve's own equal-weight, ungated composition instead, pass
+# --config eval/optimize/<type>-equal-weight.yaml explicitly (eval/README.md "Optimization
+# (cap-evolve)").
+# Declared so that the judges added without a threshold (evidence_fidelity,
+# first_review_expectation, self_score_calibration) do not gate it: the harness default
+# zeros the reward on ANY failed pass/fail judge. gate: false, so the formula gates on the
+# hard structural checks itself (each 1.0 or 0.0); a judge with no value (errored, or every
+# sample errored) leaves its name undefined and the case scores 0.0, as unscored.
 reward:
   formula: |
     gate = min([files_exist, frontmatter_valid, run_report_exists, recommendation_consistency, revision_flag_consistency, needs_attention_expectation, pipeline_flow])

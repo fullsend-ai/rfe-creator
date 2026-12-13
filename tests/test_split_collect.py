@@ -116,3 +116,35 @@ def test_a_parent_that_is_no_longer_split_records_nothing(workdir, monkeypatch):
     _main(monkeypatch, typ)
     data, _body = read_frontmatter(f"{reviews_dir}/{item_id}-review.md")
     assert "before_recommendation" not in data
+
+
+def test_an_unreadable_review_does_not_block_routing(workdir, monkeypatch, capsys):
+    # recording is best-effort: a parent whose split succeeded, and whose review this step
+    # never read before it recorded verdicts, may carry a corrupt frontmatter block; it is
+    # reported and skipped, and every parent is still routed
+    typ, item_id, id_field, reviews_dir, _ = TYPES[0]
+    _setup(typ, item_id, id_field, reviews_dir, "---\nrfe_id: [unclosed\n---\n# Review\n", "split")
+    other = "RHAIRFE-11"
+    with open(f"{reviews_dir}/{other}-review.md", "w") as f:
+        f.write(_review(id_field, other, typ))
+    with open(f"{reviews_dir}/{other}-split-status.yaml", "w") as f:
+        f.write("action: no-split\n")
+    with open("tmp/pipeline-split-ids.txt", "w") as f:
+        f.write(f"{item_id}\n{other}\n")
+
+    def fake_run(cmd, **kw):  # the corrupt parent's split produced two children
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=f"{item_id}: RHAIRFE-12, RHAIRFE-13\n", stderr=""
+        )
+
+    monkeypatch.setattr(split_collect.subprocess, "run", fake_run)
+    _main(monkeypatch, typ)
+    out = capsys.readouterr()
+    assert "first-review verdict not recorded" in out.err
+    assert "CHILDREN=2" in out.out
+    assert open("tmp/pipeline-split-children-ids.txt").read().split() == [
+        "RHAIRFE-12",
+        "RHAIRFE-13",
+    ]
+    data, _body = read_frontmatter(f"{reviews_dir}/{other}-review.md")
+    assert data["recommendation"] == "revise" and data["before_recommendation"] == "split"

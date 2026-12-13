@@ -23,7 +23,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import type_registry
-from artifact_utils import read_frontmatter, update_frontmatter
+from artifact_utils import ValidationError, read_frontmatter, update_frontmatter
 
 _TYPES = type_registry.load()
 _TYPE_CONFIG = {
@@ -111,18 +111,27 @@ def _record_first_recommendation(
     Written only while the review still says split, was never revised and carries no
     before_recommendation yet: the first write wins (a correction re-split or a re-run of
     this step leaves it alone), and a split recommended after a revision is a re-review's
-    verdict, not the first review's. The eval's first_review_expectation reads it; in batch
-    mode the review file is attributed to its case by id prefix, children or not.
+    verdict, not the first review's. The guard relies on filter_for_revision.py skipping
+    split-recommended ids (F4): a split goes to SPLIT unrevised, so an auto-revised parent
+    that says split got that verdict from a re-review. The eval's first_review_expectation
+    reads it; in batch mode the review file is attributed to its case by id prefix, children
+    or not.
+
+    Best-effort: an unreadable or unwritable review is reported and skipped, so routing
+    below proceeds for every parent as it did before this step recorded anything.
     """
     review_path = f"{reviews_dir}/{rfe_id}-review.md"
     if not os.path.exists(review_path):
         return
-    data, _ = read_frontmatter(review_path)
-    if data.get("before_recommendation") is not None:
-        return
-    if data.get("recommendation") != "split" or data.get("auto_revised") is True:
-        return
-    update_frontmatter(review_path, {"before_recommendation": "split"}, review_schema)
+    try:
+        data, _ = read_frontmatter(review_path)
+        if data.get("before_recommendation") is not None:
+            return
+        if data.get("recommendation") != "split" or data.get("auto_revised") is True:
+            return
+        update_frontmatter(review_path, {"before_recommendation": "split"}, review_schema)
+    except (OSError, UnicodeError, yaml.YAMLError, ValidationError) as exc:
+        print(f"Warning: {review_path}: first-review verdict not recorded ({exc})", file=sys.stderr)
 
 
 def _set_revise(

@@ -537,3 +537,23 @@ def test_restore_tolerates_a_state_file_without_before_recommendation(workdir):
 
     data, _ = read_frontmatter(prs.review_path(item_id))
     assert "before_recommendation" not in data and data["auto_revised"] is True
+
+
+def test_restore_keeps_a_fresh_review_s_own_before_recommendation(workdir):
+    # restore fills before_recommendation only where the fresh review has none: a value the
+    # fresh review already carries survives, even when the saved state holds another one
+    item_id = "RHAIRFE-5"
+    _write(prs.review_path(item_id), _split_then_revised_review("rfe_id", item_id, RFE_SCORES))
+    prs.save(item_id)
+    state = json.load(open(prs.state_path(item_id)))
+    state["before_recommendation"] = "reject"
+    json.dump(state, open(prs.state_path(item_id), "w"))
+    fresh = _fresh_review("rfe_id", item_id, RFE_SCORES).replace(
+        "recommendation: submit\n", "recommendation: submit\nbefore_recommendation: split\n"
+    )
+    _write(prs.review_path(item_id), fresh)
+
+    prs.restore(item_id)
+
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert data["before_recommendation"] == "split"
