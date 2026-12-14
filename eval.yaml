@@ -1088,7 +1088,10 @@ judges:
       Verify that every feasibility review was grounded in architecture
       context. Primary evidence is behavioral: the subagent transcript that
       wrote each feasibility file must show a successful Read/Grep/Glob of
-      .context/architecture-context. Prose matching ("architecture context
+      .context/architecture-context, or a Bash command that reads it (sed,
+      cat, grep, ls) and returns 200 characters or more: Opus 5.5 reads the
+      docs through Bash where Opus 4.6 used Read, and the judge measures
+      grounding, not the tool. Prose matching ("architecture context
       was not available") is only a fallback for runs without transcript
       capture — it both false-positives (an agent borrowing the phrase for
       an unrelated note, e.g. a missing comments file) and false-negatives
@@ -1148,7 +1151,10 @@ judges:
                           for base in mentioned:
                               if base in tool_input:
                                   wrote.add(base)
-                      if (b.get("name") in ("Read", "Grep", "Glob")
+                      # Bash counts on the same terms (the command names the docs
+                      # directory, the result is 200+ chars): Opus 5.5 reads the
+                      # docs with sed/cat/grep where Opus 4.6 used Read (#356).
+                      if (b.get("name") in ("Read", "Grep", "Glob", "Bash")
                               and docs_dir.search(tool_input)):
                           pending[b.get("id")] = True
                   elif (b.get("type") == "tool_result"
