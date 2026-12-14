@@ -596,8 +596,9 @@ class TestDispositions:
             assert "if len(phases_found) < 3:" in flow and "< 2" not in flow
             arch = self.judges[t]["architecture_context_used"]["check"]
             assert "elif transcripts:" in arch and "no writer transcript among" in arch
-            # #356: a Bash read of the docs counts like Read/Grep/Glob (Opus 5.5 reads through Bash)
-            assert '("Read", "Grep", "Glob", "Bash")' in arch
+            # #356: a Bash reading command on the docs counts like Read/Grep/Glob (Opus 5.5
+            # reads through Bash); only the command field is inspected
+            assert "def _bash_reads_docs(cmd):" in arch and 'elif name == "Bash":' in arch
             cov = self.judges[t]["revision_coverage"]["check"]
             assert "EMPTY_HISTORY_PREFIX = re.compile(" in cov
 

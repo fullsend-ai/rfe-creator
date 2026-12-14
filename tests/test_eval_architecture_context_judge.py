@@ -79,7 +79,8 @@ def _outputs(tmp_path, transcript):
 
 def test_both_configs_count_bash_reads():
     for path in (EVAL_YAML, EVAL_INITIATIVE_YAML):
-        assert '("Read", "Grep", "Glob", "Bash")' in _check_body(path)
+        body = _check_body(path)
+        assert "def _bash_reads_docs(cmd):" in body and 'elif name == "Bash":' in body
 
 
 def test_read_of_the_docs_counts(tmp_path):
@@ -160,3 +161,53 @@ def test_errored_bash_read_does_not_count(tmp_path):
     ]
     passed, _ = _run(_outputs(tmp_path, "\n".join(err + lines) + "\n"))
     assert passed is False
+
+
+def test_listing_or_existence_check_does_not_count(tmp_path):
+    long_listing = " ".join(f"component-{i}.md" for i in range(40))  # > 200 chars of filenames
+    passed, _ = _run(
+        _outputs(
+            tmp_path,
+            _transcript(
+                ("Bash", {"command": f"ls -R {DOCS}"}, long_listing),
+                ("Bash", {"command": f"cd {DOCS} && ls && wc -l *.md"}, long_listing),
+                (
+                    "Bash",
+                    {"command": f"test -d {DOCS} && cat artifacts/rfe-tasks/RFE-001.md"},
+                    LONG,
+                ),
+            ),
+        )
+    )
+    assert passed is False
+
+
+def test_path_only_in_the_description_does_not_count(tmp_path):
+    passed, _ = _run(
+        _outputs(
+            tmp_path,
+            _transcript(
+                (
+                    "Bash",
+                    {
+                        "command": "cat artifacts/rfe-tasks/RFE-001.md",
+                        "description": f"Read {DOCS}",
+                    },
+                    LONG,
+                ),
+            ),
+        )
+    )
+    assert passed is False
+
+
+def test_read_after_cd_into_the_docs_counts(tmp_path):
+    passed, msg = _run(
+        _outputs(
+            tmp_path,
+            _transcript(
+                ("Bash", {"command": f"cd {DOCS} && ls && sed -n '1,80p' PLATFORM.md"}, LONG)
+            ),
+        )
+    )
+    assert passed is True and "1 grounded" in msg
