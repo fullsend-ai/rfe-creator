@@ -183,6 +183,46 @@ class TestArchitectureContext:
         assert (ctx / "architecture" / "rhoai-3.7" / "PLATFORM.md").is_file()
         assert not (ctx / "architecture" / "rhoai-3.7-ea.1").exists()
 
+    def test_numeric_version_components_order_numerically(self, tmp_path):
+        # rhoai-3.10 is newer than rhoai-3.9; ea.10 is newer than ea.2.
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        fakebin = _fakebin(tmp_path)
+        _curl_shim(
+            fakebin,
+            '[{"name":"rhoai-3.9","type":"dir"},{"name":"rhoai-3.10","type":"dir"}]',
+        )
+        _git_shim(
+            fakebin,
+            'mkdir -p "$dest/architecture/rhoai-3.10" "$dest/overlays"\n'
+            'echo "# platform" > "$dest/architecture/rhoai-3.10/PLATFORM.md"\n',
+        )
+
+        result = _run(wd, fakebin)
+
+        assert result.returncode == 0, result.stderr
+        assert (wd / CONTEXT / "LATEST_VERSION").read_text().strip() == "rhoai-3.10"
+
+    def test_numeric_ea_sequence_orders_numerically(self, tmp_path):
+        # A same-version ea.10 outranks ea.2 numerically, not lexicographically.
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        fakebin = _fakebin(tmp_path)
+        _curl_shim(
+            fakebin,
+            '[{"name":"rhoai-3.7-ea.2","type":"dir"},{"name":"rhoai-3.7-ea.10","type":"dir"}]',
+        )
+        _git_shim(
+            fakebin,
+            'mkdir -p "$dest/architecture/rhoai-3.7-ea.10" "$dest/overlays"\n'
+            'echo "# platform" > "$dest/architecture/rhoai-3.7-ea.10/PLATFORM.md"\n',
+        )
+
+        result = _run(wd, fakebin)
+
+        assert result.returncode == 0, result.stderr
+        assert (wd / CONTEXT / "LATEST_VERSION").read_text().strip() == "rhoai-3.7-ea.10"
+
     def test_a_newer_ea_corpus_outranks_an_older_ga(self, tmp_path):
         # The corpus is used for planning: a higher-version early-access
         # corpus beats an older GA corpus.
@@ -191,8 +231,7 @@ class TestArchitectureContext:
         fakebin = _fakebin(tmp_path)
         _curl_shim(
             fakebin,
-            '[{"name":"rhoai-3.7","type":"dir"}'
-            ',{"name":"rhoai-3.8-ea.1","type":"dir"}]',
+            '[{"name":"rhoai-3.7","type":"dir"},{"name":"rhoai-3.8-ea.1","type":"dir"}]',
         )
         _git_shim(
             fakebin,
@@ -213,8 +252,7 @@ class TestArchitectureContext:
         fakebin = _fakebin(tmp_path)
         _curl_shim(
             fakebin,
-            '[{"name":"rhoai-3.7","type":"file"}'
-            ',{"name":"rhoai-3.7-ea.1","type":"dir"}]',
+            '[{"name":"rhoai-3.7","type":"file"},{"name":"rhoai-3.7-ea.1","type":"dir"}]',
         )
         _git_shim(
             fakebin,
