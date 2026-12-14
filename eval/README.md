@@ -306,6 +306,11 @@ so the skill runs in an OpenShell sandbox with the production prompt, image, pol
 pre-script and post-script instead of a local `claude -p`. The dataset, judges, thresholds
 and models are the base's, and the judges still run on the host.
 
+The sandbox image, and with it the Claude Code build the skill runs on, is the `image:` pin in
+`.fullsend/rfe-creator/rfe-creator.yaml`: since 2026-12-14 the 0.58.0 image with Claude Code
+2.1.306 (Opus 5.5 needs 2.1.280 or later). The 2026-10-29 baseline below ran the earlier pin,
+the 0.42.0 image with Claude Code 2.1.260.
+
 ### Prerequisites
 
 - agent-eval-harness ≥ 1.61.0 (the `fullsend` runner, `execution.symlinks`, and the fullsend run provenance in `run_result.json`).
@@ -378,7 +383,7 @@ GitLab runners (rfe-creator-eval pipelines 3003558484 and 3003507039; AISDLC-426
 | output tokens | 760 k | 821 k | +8 % |
 | tool calls / subagent launches | 1876 / 139 | 1998 / 146 | +6.5 % / +5 % |
 | permission denials, hook blocks | 0 | 0 | |
-| Claude Code build | 2.1.263 (agentic-ci image) | 2.1.306 (fullsend-sandbox 0.58.0 image) | |
+| Claude Code build | 2.1.263 (agentic-ci image) | 2.1.260 (fullsend-sandbox image) | |
 
 No systematic quality difference: the deterministic judges agree exactly and the LLM means
 move by less than one per-case point in opposite directions. The cost and time premium comes
