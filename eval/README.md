@@ -378,7 +378,7 @@ GitLab runners (rfe-creator-eval pipelines 3003558484 and 3003507039; AISDLC-426
 | output tokens | 760 k | 821 k | +8 % |
 | tool calls / subagent launches | 1876 / 139 | 1998 / 146 | +6.5 % / +5 % |
 | permission denials, hook blocks | 0 | 0 | |
-| Claude Code build | 2.1.263 (agentic-ci image) | 2.1.260 (fullsend-sandbox image) | |
+| Claude Code build | 2.1.263 (agentic-ci image) | 2.1.306 (fullsend-sandbox 0.58.0 image) | |
 
 No systematic quality difference: the deterministic judges agree exactly and the LLM means
 move by less than one per-case point in opposite directions. The cost and time premium comes
