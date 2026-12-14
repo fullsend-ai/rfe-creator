@@ -169,7 +169,8 @@ class TestArchitectureContext:
         )
         _git_shim(
             fakebin,
-            'mkdir -p "$dest/architecture/rhoai-3.7/" "$dest/architecture/rhoai-3.7-ea.1" "$dest/overlays"\n'
+            'mkdir -p "$dest/architecture/rhoai-3.7"\n'
+            'mkdir -p "$dest/architecture/rhoai-3.7-ea.1" "$dest/overlays"\n'
             'echo "# platform" > "$dest/architecture/rhoai-3.7/PLATFORM.md"\n'
             'echo "# old" > "$dest/architecture/rhoai-3.3/PLATFORM.md"\n',
         )
