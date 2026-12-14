@@ -306,6 +306,11 @@ so the skill runs in an OpenShell sandbox with the production prompt, image, pol
 pre-script and post-script instead of a local `claude -p`. The dataset, judges, thresholds
 and models are the base's, and the judges still run on the host.
 
+The sandbox image, and with it the Claude Code build the skill runs on, is the `image:` pin in
+`.fullsend/rfe-creator/rfe-creator.yaml`: since 2026-12-14 the 0.58.0 image with Claude Code
+2.1.306 (Opus 5.5 needs 2.1.280 or later). The 2026-10-29 baseline below ran the earlier pin,
+the 0.42.0 image with Claude Code 2.1.260.
+
 ### Prerequisites
 
 - agent-eval-harness ≥ 1.61.0 (the `fullsend` runner, `execution.symlinks`, and the fullsend run provenance in `run_result.json`).
