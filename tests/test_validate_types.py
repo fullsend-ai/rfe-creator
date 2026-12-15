@@ -522,6 +522,59 @@ class TestPerTypeGate:
             for i, s in enumerate(stages)
         ]
 
+    def test_a_concrete_type_without_org_fails(self, types_copy):
+        """Every concrete type declares its owning org: the telemetry bundler writes it as
+        usage.json org. The finding names the type and stays on it."""
+        _mutate(types_copy, "rfe", lambda d: d.pop("org"))
+        report = _validate(types_copy)
+        _assert_finding(report, "org is required on concrete type 'rfe'", "rfe")
+        assert not _find(report, "org is required", MEMBER)
+
+    def test_a_member_inherits_its_familys_org(self, types_copy):
+        """The member file declares no org and passes on the family's; dropping the family's
+        fails the member (the family itself may leave it out)."""
+        assert "org" not in _read_yaml(types_copy / MEMBER / "type.yaml")
+        assert (
+            type_registry.load(root=types_copy, extra_roots=[], env={}).get(MEMBER).data["org"]
+            == "rhai"
+        )
+        _mutate(types_copy, FAMILY, lambda d: d.pop("org"))
+        report = _validate(types_copy)
+        _assert_finding(report, f"org is required on concrete type {MEMBER!r}", MEMBER)
+        assert not _find(report, "org is required", FAMILY)
+        assert not _find(report, "org is required", "rfe")
+
+    def test_a_members_own_org_beats_its_familys(self, types_copy):
+        """The family keeps rhai; the member's own value wins the merge and passes gate 1."""
+        assert _read_yaml(types_copy / FAMILY / "type.yaml")["org"] == "rhai"
+        _mutate(types_copy, MEMBER, lambda d: d.__setitem__("org", "other-org"))
+        registry = type_registry.load(root=types_copy, extra_roots=[], env={})
+        assert registry.get(MEMBER).data["org"] == "other-org"
+        assert _read_yaml(types_copy / FAMILY / "type.yaml")["org"] == "rhai"
+        report = _validate(types_copy)
+        assert report.ok, report.lines()
+
+    def test_an_org_outside_the_grammar_is_a_schema_finding(self, types_copy):
+        _mutate(types_copy, "rfe", lambda d: d.__setitem__("org", "Red Hat AI"))
+        _assert_finding(_validate(types_copy), "Red Hat AI", "rfe")
+
+    @pytest.mark.parametrize("org", ["Red Hat AI", "a" * 65, 42, "rhai\n", "-rhai", ""], ids=repr)
+    def test_the_full_gate_refuses_a_malformed_org(self, types_copy, org):
+        """With jsonschema the rule still reports (the schema's re.search would let a trailing
+        newline through; the rule's fullmatch does not)."""
+        _mutate(types_copy, "rfe", lambda d: d.__setitem__("org", org))
+        _assert_finding(
+            _validate(types_copy), f"org must match {validate_types.ORG_RE.pattern}", "rfe"
+        )
+
+    def test_an_org_longer_than_64_characters_is_a_schema_finding(self, types_copy):
+        """The bundler's grammar is ^[a-z][a-z0-9-]{0,63}$: a longer org would be written as
+        usage.json null, so gate 1 refuses it; 64 characters is the bound and passes."""
+        _mutate(types_copy, "rfe", lambda d: d.__setitem__("org", "a" * 64))
+        assert _validate(types_copy).ok
+        _mutate(types_copy, "rfe", lambda d: d.__setitem__("org", "a" * 65))
+        _assert_finding(_validate(types_copy), "a" * 65, "rfe")
+
     def test_missing_prompt_file(self, types_copy):
         _mutate(
             types_copy,
@@ -650,7 +703,7 @@ class TestPerTypeGate:
         assert len(set(refs.values())) == 1, refs
 
     def test_shared_repo_with_two_refs_is_a_cross_finding(self, types_copy):
-        """Rule 6: one checkout per external rubric repo — two pins cannot both be honoured."""
+        """Rule 6: one vendored tree per external rubric repo — two pins cannot both be honoured."""
         _mutate(types_copy, "rfe", lambda d: d["pipeline"]["rubric"].__setitem__("ref", "a" * 40))
         report = _validate(types_copy)
         hits = _assert_finding(
@@ -658,7 +711,7 @@ class TestPerTypeGate:
         )
         assert len(hits) == 1 and len(report.findings) == 1, report.lines()
         assert hits[0].types == frozenset({"rfe", MEMBER})
-        assert "bootstrap.sh keeps one checkout per repo" in hits[0].message
+        assert "bootstrap.sh vendors one rubric tree per repo" in hits[0].message
 
     @pytest.mark.parametrize(
         "spelling",
@@ -1687,6 +1740,31 @@ class TestMissingJsonschema:
         assert out.startswith("VERIFY FAILED: type 'rfe' — ")
         assert "pipeline.rubric.ref must be a 7-40 character lowercase hex commit SHA" in out
         assert out.rstrip().endswith("(JSON-Schema shape check skipped: jsonschema not installed)")
+
+    @pytest.mark.parametrize("org", ["Red Hat AI", "a" * 65, 42, "rhai\n", "-rhai", ""], ids=repr)
+    def test_verify_without_jsonschema_refuses_a_malformed_org(
+        self, monkeypatch, capsys, types_copy, org
+    ):
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+        _mutate(types_copy, "rfe", lambda d: d.__setitem__("org", org))
+        rc = validate_types.main(
+            ["--verify", "--type", "rfe", "--root", str(types_copy), "--no-eval-sync"]
+        )
+        assert rc == 1
+        out = capsys.readouterr().out
+        assert out.startswith("VERIFY FAILED: type 'rfe' — ")
+        assert f"org must match {validate_types.ORG_RE.pattern}" in out
+        assert repr(org) in out
+
+    def test_verify_without_jsonschema_accepts_a_64_character_org(
+        self, monkeypatch, capsys, types_copy
+    ):
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+        _mutate(types_copy, "rfe", lambda d: d.__setitem__("org", "a" * 64))
+        rc = validate_types.main(
+            ["--verify", "--type", "rfe", "--root", str(types_copy), "--no-eval-sync"]
+        )
+        assert rc == 0, capsys.readouterr().out
 
     def test_api_degraded_report_names_the_skipped_check(self, monkeypatch):
         monkeypatch.setitem(sys.modules, "jsonschema", None)

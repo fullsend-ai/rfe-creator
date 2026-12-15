@@ -864,7 +864,8 @@ class TestSubmitTypeConfigs:
         assert "auto_approve_qualifies(review_data)" in read("scripts/split_submit.py")
         assert 'review_data.get("feasibility") == "feasible"' not in source
         assert "feasible" == list(ctx.labels["feasibility"])[0]
-        approved = ctx.jira["state_map"]["approved"]
+        # Absent for a type that never approves (the Initiative family, AISDLC-206: label-only).
+        approved = ctx.jira["state_map"].get("approved")
         assert 'approved_status = desc.get("identity.jira.state_map.approved", None)' in source
         # Optional in the schema: only --auto-approve requires it, refused before any Jira call.
         assert "if args.auto_approve and not approved_status:" in source
@@ -882,6 +883,10 @@ class TestSubmitTypeConfigs:
             "scripts/split_submit.py"
         )
         assert 'transition_issue(server, user, token, jira_key, "Approved")' not in source
+        if approved is None:
+            # No approve target: --auto-approve is the parser error above, and the emulator
+            # workflow of the type's project offers no approve transition to exercise.
+            return
         assert f'_global_approve = (None, "Approve", "{approved}")' in read("tests/conftest.py"), (
             "identity.jira.state_map.approved: the emulator's global Approve transition "
             "(tests/conftest.py:105) no longer targets the descriptor's state"
@@ -2729,9 +2734,10 @@ class TestSkillLayer:
 
     def test_project_and_parent_key_prefix_launch_vars(self, ctx):
         # AISDLC-851: the typed prose names the tracker project and the parent-key prefix
-        # through the launch block (so a type family's files serve every member); both are
-        # descriptor projections — never the binding overlay, like KEY_PREFIX — and the
-        # second is empty, like PARENT_FIELD, for a type whose dimensions do not read parent_key.
+        # through the launch block (so a type family's files serve every member): PROJECT is
+        # the effective project (the descriptor's here, conftest strips RFE_CREATOR_BINDING_*),
+        # PARENT_KEY_PREFIX a descriptor projection like KEY_PREFIX, empty like PARENT_FIELD for
+        # a type whose dimensions do not read parent_key.
         block = dict(launch(ctx.t))
         pin("identity.jira.project", "launch block PROJECT", ctx.jira["project"], block["PROJECT"])
         pin(
@@ -2741,6 +2747,21 @@ class TestSkillLayer:
             block["PARENT_KEY_PREFIX"],
         )
         assert (block["PARENT_KEY_PREFIX"] == "") is ("alignment" not in ctx.dims)
+
+    def test_initiative_family_prose_names_the_outcome_by_parent_key_prefix(self):
+        # rows: none (#342) — PROJECT is the project the Initiative is filed in, while the
+        # Outcome parent is the key family the alignment condition reads (PARENT_KEY_PREFIX);
+        # the two differ for a member whose Outcomes live in another project, so no family
+        # line names the Outcome through {PROJECT}.
+        root = REPO_ROOT / "types" / "initiative"
+        offending = [
+            f"{path.relative_to(REPO_ROOT)}:{n}"
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if "{PROJECT}" in line and "Outcome" in line
+        ]
+        assert offending == [], offending
 
     def test_fetch_agent_companions(self, ctx):
         # rows: 226 — one Tier-1 fetch skeleton: step 1 is `fetch_issue.py {KEY} --fetch-all
@@ -3260,14 +3281,17 @@ class TestEvalConfigs:
         assert ctx.ev["thresholds"]["revision_coverage"] == {"min_pass_rate": 0.92}
 
     def test_shared_two_type_judges(self, ctx):
-        # rows: 211 — revision_flag_consistency / revision_coverage carry two-type literal unions
+        # rows: 211 — revision_flag_consistency / revision_coverage carry the two-type literal
+        # union of reporting.item_key; the review's id field is the type's own since AISDLC-854
+        # (rendered from ${type.identity.id_field}; the two-type union of id fields is gone)
         js = judges(ctx)
         item_keys = "(" + ", ".join(f'"{_ctx(t).rep["item_key"]}"' for t in TYPES) + ")"
-        id_fields = " or ".join(f'fm.get("{_ctx(t).id_field}")' for t in TYPES)
+        other_id_fields = [_ctx(t).id_field for t in TYPES if t != ctx.t]
         for name in ("revision_flag_consistency", "revision_coverage"):
             check = js[name]["check"]
             assert f"for key in {item_keys}:" in check, name
-            assert f"item_id = {id_fields}" in check, name
+            assert f'item_id = fm.get("{ctx.id_field}")' in check, name
+            assert not [f for f in other_id_fields if f in check], name
             assert '"-snapshot-" in os.path.basename(k)' in check, name
         for t in TYPES:
             assert "-snapshot-" in _ctx(t).snap["prefix"]
@@ -3297,7 +3321,8 @@ class TestManifestsAndDocs:
 
     def test_update_deps_and_gitignore_cover_the_vendored_set(self):
         # rows: 230 — rfe-creator.update-deps/SKILL.md; .gitignore vendored list (PR1-22)
-        expected = {CONTEXT_DIR, ".claude/skills/export-rubric"}
+        marker = f"{CONTEXT_DIR}.commit"  # bootstrap.sh MARKER, beside the tree (#334)
+        expected = {CONTEXT_DIR, marker, ".claude/skills/export-rubric"}
         for t in TYPES:
             c = _ctx(t)
             expected.add(f".claude/skills/{Path(c.pipe['rubric']['path']).parts[1]}")
@@ -3314,7 +3339,7 @@ class TestManifestsAndDocs:
             removed,
         )
         ignored = {ln.rstrip("/") for ln in read(".gitignore").splitlines()}
-        assert expected - {CONTEXT_DIR} <= ignored, expected - ignored
+        assert expected - {CONTEXT_DIR, marker} <= ignored, expected - ignored
 
 
 # ── published cross-pipeline contract strings (R7, PR1-29) ────────────────────────────────────
@@ -3394,10 +3419,12 @@ class TestGrandfathered:
 
 EXTENSION_POINTS = [
     r"^type$",
+    r"^org$",  # usage.json org: equal in the shipped pair, a new provider sets its own
     r"^extends$",  # merged data keeps the leaf: a member names its family (AISDLC-851)
     r"^display\.",
     r"^classification\.",
     r"^identity\.jira\.(project|issue_type|key_prefixes)",
+    r"^identity\.jira\.state_map\.approved$",  # optional: absent = label-only (AISDLC-206)
     r"^identity\.(local_prefix|local_id_pattern|id_field)$",
     r"^dirs\.",
     r"^index\.enabled$",
@@ -3421,7 +3448,7 @@ SHARED_MACHINERY = [
     "kind",
     "identity.tracker",
     "identity.jira.split_link_type",
-    "identity.jira.state_map",
+    "identity.jira.state_map.close_superseded",
     "companions.removed_context",
     "schema.task.priority",
     "pipeline.stages",

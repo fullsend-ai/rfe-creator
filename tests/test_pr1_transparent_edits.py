@@ -465,9 +465,9 @@ class TestSelfDescribingWriters:
         assert 'declared = data.get("type")' in source
         assert "if declared is None:" in source
         assert "stamp_review_type(path, pipeline_type)" in source
-        # The declared name is compared through the family alias (AISDLC-851): a restored review
-        # declaring a single-member family's name is the member's, anything else is reported.
-        assert "elif (_TYPES.try_canonical(declared) or declared) != pipeline_type:" in source
+        # The declared name is compared as written (AISDLC-856): a review declaring anything but
+        # the pipeline's concrete type — a family's name included — is reported, never stamped.
+        assert "elif declared != pipeline_type:" in source
 
 
 # Pre-migration artifacts on disk: the GOLDEN bytes above, exactly as an existing results
@@ -533,7 +533,7 @@ class TestLegacyArtifactsStayByteIdentical:
     @pytest.mark.parametrize("schema", sorted(SCHEMAS))
     def test_cli_set_appends_the_fields_only_when_the_caller_sets_them(self, tmp_path, schema):
         path, raw = self._legacy(tmp_path, schema)
-        type_name = schema.split("-")[0]
+        type_name = schema.rsplit("-", 1)[0]  # the schema's own concrete type (AISDLC-856)
         result = subprocess.run(
             [sys.executable, "scripts/frontmatter.py", "set", str(path), f"type={type_name}"],
             cwd=REPO_ROOT,
@@ -921,6 +921,8 @@ def _bootstrap_installs():
     # in the checkout and every agents/*.md file, not a fixed subset.
     assert 'for skill_dir in "$CONTEXT_DIR"/skills/*/' in script
     assert 'cp "$CONTEXT_DIR"/agents/*.md .claude/agents/' in script
+    # The revision marker sits beside the tree (#334).
+    assert 'MARKER="$CONTEXT_DIR.commit"' in script
 
     skills = set(re.findall(r"skills/([a-z0-9-]+)/scripts/", script))  # incl. export-rubric
     agents = set(re.findall(r'_AGENT="([a-z0-9-]+\.md)"', script))
@@ -932,6 +934,7 @@ def _bootstrap_installs():
     assert {"rfe-scorer.md", "initiative-scorer.md"} <= agents
     return {
         "context": ".context/assess-rfe",
+        "marker": ".context/assess-rfe.commit",
         "skills": {f".claude/skills/{s}" for s in skills},
         "agents": {f".claude/agents/{a}" for a in agents},
     }
@@ -952,7 +955,9 @@ def _update_deps_rm_targets():
 class TestUpdateDepsCoverage:
     def test_rm_list_equals_everything_bootstrap_installs(self):
         installs = _bootstrap_installs()
-        expected = {installs["context"]} | installs["skills"] | installs["agents"]
+        expected = (
+            {installs["context"], installs["marker"]} | installs["skills"] | installs["agents"]
+        )
         assert _update_deps_rm_targets() == expected
 
     def test_rest_of_skill_unchanged(self):
@@ -1023,6 +1028,87 @@ class TestEvalWorkflow:
         assert "eval_config" not in inputs
         assert '"variables[EVAL_TYPE]=${EVAL_TYPE}"' in text
         assert "variables[EVAL_CONFIG]" not in text
+
+    def test_model_and_effort_are_free_text_and_sent_as_variables(self):
+        text = _read(".github/workflows/rfe-creator-eval.yml")
+        wf = yaml.safe_load(text)
+        inputs = wf[True]["workflow_dispatch"]["inputs"]
+        for name in ("model", "effort"):
+            assert inputs[name]["type"] == "string"
+            # Blank defers to the eval config: no default pinned here to drift from it.
+            assert inputs[name]["required"] is False
+            assert inputs[name]["default"] == ""
+            assert "options" not in inputs[name]
+        assert '"variables[MODEL]=${EVAL_MODEL}"' in text
+        assert '"variables[SUBAGENT_MODEL]=${EVAL_MODEL}"' in text
+        assert '"variables[EFFORT]=${EVAL_EFFORT}"' in text
+        # The effort allow-list is the eval configs' runner comment.
+        assert '""|low|medium|high|xhigh|max' in text
+
+    @staticmethod
+    def _model_effort_check_script():
+        wf = yaml.safe_load(_read(".github/workflows/rfe-creator-eval.yml"))
+        steps = wf["jobs"]["trigger-eval"]["steps"]
+        step = next(s for s in steps if s.get("name") == "Check the model and effort")
+        return step["run"]
+
+    @pytest.mark.parametrize(
+        "model,effort,ok",
+        [
+            ("claude-opus-5-5", "medium", True),
+            ("claude-opus-4-6", "high", True),
+            ("claude-sonnet-5-5", "xhigh", True),
+            ("claude-opus-5-5", "max", True),
+            ("", "", True),
+            ("", "medium", True),
+            ("claude-opus-5-5", "", True),
+            ("claude-3-5-sonnet-20241022", "high", True),
+            ("claude-opus-4-5@20251101", "high", True),
+            ("claude-opus-4-", "high", False),
+            ("claude-opus-4--6", "high", False),
+            ("claude-opus-4-5@2025", "high", False),
+            ("claude-opus", "high", False),
+            ("claude-sonnet", "high", False),
+            ("opus", "low", False),
+            ("openrouter:/z-ai/glm-5.2", "xhigh", False),
+            ("Claude-opus-5.5", "medium", False),
+            ("claude-opus-5.5", "medium", False),
+            ("claude opus", "high", False),
+            ("claude-opus-5-5", "highest", False),
+        ],
+    )
+    def test_model_and_effort_check_runs(self, model, effort, ok):
+        result = subprocess.run(
+            ["bash", "-c", self._model_effort_check_script()],
+            env={**os.environ, "EVAL_MODEL": model, "EVAL_EFFORT": effort},
+            capture_output=True,
+            text=True,
+        )
+        assert (result.returncode == 0) is ok, result.stderr or result.stdout
+        if not ok:
+            assert "::error::" in result.stdout
+
+    @pytest.mark.parametrize(
+        "model,effort,warns",
+        [
+            ("", "xhigh", True),
+            ("", "high", False),
+            ("claude-opus-4-6", "xhigh", False),
+            ("claude-opus-5-5", "xhigh", False),
+        ],
+    )
+    def test_xhigh_without_an_explicit_model_warns(self, model, effort, warns):
+        """A blank model defers to the eval config, which this workflow does not read, so
+        xhigh cannot be checked against the effective model — Claude Code runs it as high
+        on Opus 4.6 and Sonnet 4.6. Warn (a PR may change the config) but never fail."""
+        result = subprocess.run(
+            ["bash", "-c", self._model_effort_check_script()],
+            env={**os.environ, "EVAL_MODEL": model, "EVAL_EFFORT": effort},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
+        assert ("::warning::" in result.stdout) is warns, result.stdout
 
 
 class TestDocs:

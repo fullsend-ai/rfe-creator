@@ -7,8 +7,10 @@ Usage:
     python3 scripts/type_registry.py get <type> <dotted.path> [--json]
     python3 scripts/type_registry.py binding <type> [--json]
     python3 scripts/type_registry.py candidates <id> [--json]
-    python3 scripts/type_registry.py resolve [--type T] [--batch FILE] [--artifact PATH]
+    python3 scripts/type_registry.py resolve [--type T] [--project KEY] [--parent KEY ...]
+                                             [--jql QUERY] [--batch FILE] [--artifact PATH]
                                              [--headless] [--workspace-root DIR] [--json] [ID ...]
+    python3 scripts/type_registry.py launch-vars <type> <stage> [--headless] [--workspace-root DIR]
 
     Options: --root DIR (default: <repo>/types), --extra-roots A:B (default: env
     RFE_CREATOR_EXTRA_TYPES). Exit 0 on success, 1 on an unknown type / unreadable
@@ -108,6 +110,17 @@ AISDLC-190); an id nobody owns stays a question to the user. The resolved
 line is ``TYPE RESOLVED: <type> (<rung>[; binding override project=...])``; the ``resolve``
 CLI always prints it (D3), entry scripts stay silent for the legacy default.
 
+Workspace default type (AISDLC-947): between every explicit signal and the legacy default sits
+the ``workspace default`` rung of the ``resolve`` CLI — ``RFE_CREATOR_DEFAULT_TYPE`` (honoured in
+every mode) or, in an interactive run, the ``default_type:`` of the workspace file
+(``TypeRegistry.workspace_default_type``); the entry scripts pass no default to ``resolve()``.
+Explicit signals win silently; a family name scopes the run as ``--type <family>`` does; an
+unknown name is an error before anything is written. The
+generic skills pass ``--workspace-root .`` to ``resolve`` and ``launch-vars``; ``launch-vars``
+then renders the effective ``PROJECT`` and ``BINDING_ENV`` — the typed
+``RFE_CREATOR_BINDING_<TYPE>_*`` assignments that carry the file's ``bindings:`` to the writers,
+which read the environment only (empty in a headless run, where the file is ignored).
+
 Type families (design §3.2.2)
 -----------------------------
 A descriptor carrying ``abstract: true`` is a type FAMILY: it holds the judgement a set of
@@ -150,6 +163,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -214,6 +228,11 @@ BINDING_SOURCES = ("env", "shorthand", "workspace")
 # Workspace override file (design §3.2.1), read only from an explicit root — never the cwd.
 WORKSPACE_FILENAME = "rfe-creator.yaml"
 WORKSPACE_BINDINGS_KEY = "bindings"
+# The workspace default type (AISDLC-947): the file's ``default_type:`` (interactive runs only)
+# and its environment twin, the only default-type source a headless or CI run honours (protected
+# CI variables, the §3.2.1 g trust boundary). The ``workspace default`` rung reads it.
+WORKSPACE_DEFAULT_TYPE_KEY = "default_type"
+DEFAULT_TYPE_ENV = "RFE_CREATOR_DEFAULT_TYPE"
 # Q13: descriptors store dirs as "artifacts/<name>"; the bare form drops this component.
 ARTIFACTS_DIR = "artifacts"
 DIR_FORMS = ("artifacts", "bare")
@@ -232,22 +251,35 @@ PROVISIONAL_RUNG = "tracker_grammar"
 # ``resolve()`` rungs, strongest first (design §5; rung 4, the interactive picker, is not here).
 # The last rung is the grandfathered default: entry scripts print no resolve line for it (D3).
 LEGACY_DEFAULT_RUNG = "legacy default"
+# AISDLC-947: the workspace default type (``default_type:`` / RFE_CREATOR_DEFAULT_TYPE), between
+# every explicit signal and the legacy default.
+WORKSPACE_DEFAULT_RUNG = "workspace default"
 # D3, one line per run: a writer that spawns another writer for the type it already resolved
 # (submit.py -> split_submit.py per split parent) sets this in the child's environment and the
 # child skips its own ``TYPE RESOLVED`` line — the parent printed it.
 RESOLVED_BY_PARENT_ENV = "RFE_CREATOR_RESOLVED_BY_PARENT"
+# AISDLC-853 adds the member ladder under ``--type <family>``: ``--project`` (the member bound to
+# a Jira project key — or, alone, the registered type bound to it), ``parent key`` (the
+# parent-bearing type whose parent-key patterns admit a ``--parent`` / batch-entry ``parent_key``)
+# and ``jql project`` (the type bound to a positive ``project`` clause of the run's JQL).
 RESOLVE_RUNGS = (
     "--type",
+    "--project",
     "batch type",
     "frontmatter type",
     "artifact dir",
     "id grammar",
+    "parent key",
+    "jql project",
+    WORKSPACE_DEFAULT_RUNG,
     LEGACY_DEFAULT_RUNG,
 )
 # Design §5 rung 5: the grandfathered default when nothing else decides.
 LEGACY_DEFAULT_TYPE = "rfe"
-# The batch mapping form (design §5 rung 2) has exactly these two root keys.
+# The batch mapping form (design §5 rung 2) requires these two root keys and may carry the
+# optional ones (AISDLC-853: ``project:`` is the file's ``--project`` for its ``type:``).
 BATCH_MAPPING_KEYS = ("type", "items")
+BATCH_MAPPING_OPTIONAL_KEYS = ("project",)
 EXIT_AMBIGUOUS = 3
 
 # Sentinel for Descriptor.get(): "no default supplied" must be distinguishable from None,
@@ -745,7 +777,7 @@ class Descriptor:
             return None
         return "^(" + "|".join(patterns) + ")$"
 
-    def parent_key_pattern_effective(self, env=None):
+    def parent_key_pattern_effective(self, env=None, workspace=None):
         """``parent_key_pattern`` over the EFFECTIVE binding (design §3.2.1; PR-3c, the writers).
 
         Under a project override the effective write prefix's ``<PROJECT>-\\d+`` is prepended
@@ -754,15 +786,19 @@ class Descriptor:
         (``parent_key: KONFLUX-1``) passes the task schema and the batch validator. With no
         project override — or when the derived alternative is already declared — the string is
         ``parent_key_pattern`` byte for byte; ``None`` when the descriptor declares no patterns.
-        ``env`` defaults as for ``binding()`` and a malformed override raises ``RegistryError``
-        the same way (``artifact_utils`` and ``validate_batch_input`` fall back to
-        ``parent_key_pattern`` then; the writers report the value).
+        ``env`` and ``workspace`` default as for ``binding()`` (the ``parent key`` rung of
+        ``resolve`` passes its workspace mapping, so a project the workspace file overrides
+        derives the alternative exactly as the id and ``--project`` rungs honour it; the task
+        schema and the batch validator read the environment layer alone, as before) and a
+        malformed override raises ``RegistryError`` the same way (``artifact_utils`` and
+        ``validate_batch_input`` fall back to ``parent_key_pattern`` then; the writers report
+        the value).
         """
         patterns = self.get("conventions.parent_key_patterns", None)
         if not patterns:
             return None
         alternatives = list(patterns)
-        binding = self.binding(env)
+        binding = self.binding(env, workspace=workspace)
         if "project" in binding["overrides"]:
             derived = binding["key_prefixes"][0] + r"\d+"
             if derived not in alternatives:
@@ -882,22 +918,7 @@ def load_workspace_bindings(root):
     Whether the mapping may be USED is decided by ``TypeRegistry.workspace_bindings`` (the
     §3.2.1 g trust boundary); this function only reads.
     """
-    if root is None:
-        return {}
-    path = Path(root).expanduser() / WORKSPACE_FILENAME
-    if not path.is_file():
-        return {}
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
-    except yaml.YAMLError as exc:
-        raise RegistryError(f"{path}: invalid YAML: {exc}") from exc
-    except OSError as exc:
-        raise RegistryError(f"{path}: {exc}") from exc
-    if data is None:
-        return {}
-    if not isinstance(data, dict):
-        raise RegistryError(f"{path}: expected a mapping at the top level, got {_shape(data)}")
+    path, data = _read_workspace_file(root)
     bindings = data.get(WORKSPACE_BINDINGS_KEY)
     if bindings is None:
         return {}
@@ -929,6 +950,49 @@ def load_workspace_bindings(root):
                     )
             result[type_name][tracker] = dict(fields)
     return result
+
+
+def load_workspace_default_type(root):
+    """Return the ``default_type`` of ``<root>/rfe-creator.yaml`` (stripped), or ``None``.
+
+    A missing file, an empty file or a file without the key yields ``None``; a value that is
+    not a non-empty string raises ``RegistryError`` naming the path. Whether the name is a
+    registered type is ``resolve``'s check, and whether the value may be USED is decided by
+    ``TypeRegistry.workspace_default_type`` (the §3.2.1 g trust boundary): this only reads.
+    """
+    path, data = _read_workspace_file(root)
+    value = data.get(WORKSPACE_DEFAULT_TYPE_KEY)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise RegistryError(
+            f"{path}: {WORKSPACE_DEFAULT_TYPE_KEY}: expected a type name (a non-empty string), "
+            f"got {value!r}"
+        )
+    return value.strip()
+
+
+def _read_workspace_file(root):
+    """``(path, mapping)`` of ``<root>/rfe-creator.yaml``: ``(None, {})`` for a ``None`` root,
+    ``(path, {})`` for a missing or empty file; invalid YAML or a non-mapping top level raises
+    ``RegistryError`` naming the path. Unknown top-level keys are the readers' to ignore."""
+    if root is None:
+        return None, {}
+    path = Path(root).expanduser() / WORKSPACE_FILENAME
+    if not path.is_file():
+        return path, {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except yaml.YAMLError as exc:
+        raise RegistryError(f"{path}: invalid YAML: {exc}") from exc
+    except OSError as exc:
+        raise RegistryError(f"{path}: {exc}") from exc
+    if data is None:
+        return path, {}
+    if not isinstance(data, dict):
+        raise RegistryError(f"{path}: expected a mapping at the top level, got {_shape(data)}")
+    return path, data
 
 
 def _shape(value):
@@ -1004,6 +1068,9 @@ class TypeRegistry:
         # Directory whose rfe-creator.yaml may carry a bindings: block; None (the default)
         # reads no file at all — the cwd is never probed implicitly.
         self.workspace_root = Path(workspace_root).expanduser() if workspace_root else None
+        # The headless "ignoring the workspace file" stderr line is printed once per registry,
+        # however many of the file's keys (bindings:, default_type:) are read.
+        self._workspace_notice_printed = False
         # RFE_CREATOR_EXTRA_TYPES entries dropped by the headless/CI gate (design §3.5).
         self.ignored_extra_roots = []
         if extra_roots is None:
@@ -1191,10 +1258,11 @@ class TypeRegistry:
         """The concrete type name behind ``name``: ``name`` itself when it is a type; the sole
         member when it is a family with exactly one; ``KeyError`` otherwise. The one seam the
         family-name alias goes through: every boundary a type NAME crosses — the argparse
-        converter ``type_arg``, ``parse_type_arg``, ``resolve``, the artifact and state readers
-        (``try_canonical``), ``validate_all(only=)``, ``generate_eval_config --type``, a
-        workspace ``bindings:`` key, the CLI — canonicalises through it; the tables stay keyed by
-        concrete name (AISDLC-851)."""
+        converter ``type_arg``, ``parse_type_arg``, ``resolve``, ``validate_all(only=)``,
+        ``generate_eval_config --type``, a workspace ``bindings:`` key, the CLI — canonicalises
+        through it; the tables stay keyed by concrete name (AISDLC-851). A stored ``type:`` is
+        never canonicalised (AISDLC-856): the readers compare it with the concrete name as
+        written."""
         if name in self._types:
             return name
         if name in self._families:
@@ -1211,16 +1279,6 @@ class TypeRegistry:
                 "name one of them"
             )
         return self.get(name).name
-
-    def try_canonical(self, name):
-        """``canonical(name)``, or None when ``name`` is neither a type nor a single-member
-        family — the readers' tolerant compare: an unknown stored name is compared as written."""
-        if not isinstance(name, str):
-            return None  # a corrupted stored value (a list, a mapping) is never a type name
-        try:
-            return self.canonical(name)
-        except KeyError:
-            return None
 
     # -- effective bindings (design §3.2.1) -------------------------------------------------
 
@@ -1249,13 +1307,14 @@ class TypeRegistry:
         # type are a conflict, not a merge.
         rekeyed, spelled = {}, {}
         for name, block in mapping.items():
-            concrete = self.try_canonical(name)
-            if concrete is None:
+            try:
+                concrete = self.canonical(name)
+            except KeyError:
                 raise RegistryError(
                     f"{self.workspace_root / WORKSPACE_FILENAME}: {WORKSPACE_BINDINGS_KEY}."
                     f"{name}: unknown type; registered types: "
                     f"{', '.join(self.names()) or '(none)'}"
-                )
+                ) from None
             if concrete in rekeyed:
                 raise RegistryError(
                     f"{self.workspace_root / WORKSPACE_FILENAME}: {WORKSPACE_BINDINGS_KEY}."
@@ -1267,13 +1326,60 @@ class TypeRegistry:
         if not is_headless(self.env, self.headless or bool(headless)):
             return mapping
         if mapping:
-            print(
-                f"type_registry: headless/CI run — ignoring the workspace bindings file "
-                f"{self.workspace_root / WORKSPACE_FILENAME} ({WORKSPACE_BINDINGS_KEY}: is "
-                f"honoured only in an interactive run; use {BINDING_ENV_PREFIX}* variables)",
-                file=sys.stderr,
-            )
+            self._headless_workspace_notice()
         return {}
+
+    def workspace_default_type(self, headless=None):
+        """``(name, origin)`` of the workspace default type this run may honour, or
+        ``(None, None)`` (AISDLC-947).
+
+        ``RFE_CREATOR_DEFAULT_TYPE`` in the registry's environment wins and is honoured in
+        every mode (the only source a headless or CI run honours). Otherwise the
+        ``default_type`` of ``<workspace_root>/rfe-creator.yaml`` (nothing without
+        ``workspace_root``) in an interactive run; a headless/CI run — the same predicate as
+        ``workspace_bindings`` — ignores it with the one stderr line. ``origin`` names the
+        source in ``resolve``'s messages. The name is returned as written: ``resolve`` checks it
+        (an unknown name is an error there, before anything is written). A malformed value
+        raises in both modes, as a malformed ``bindings:`` block does.
+        """
+        value = _env_value(self.env, DEFAULT_TYPE_ENV)
+        if value:
+            return value, DEFAULT_TYPE_ENV
+        if self.workspace_root is None:
+            return None, None
+        value = load_workspace_default_type(self.workspace_root)
+        if value is None:
+            return None, None
+        if is_headless(self.env, self.headless or bool(headless)):
+            self._headless_workspace_notice()
+            return None, None
+        return value, f"{self.workspace_root / WORKSPACE_FILENAME} {WORKSPACE_DEFAULT_TYPE_KEY}"
+
+    def _headless_workspace_notice(self):
+        """The one stderr line of a headless/CI run that ignores the workspace file, naming
+        every key it would have honoured (``bindings:``, ``default_type:``) and their
+        environment twins; printed once per registry."""
+        if self._workspace_notice_printed or self.workspace_root is None:
+            return
+        ignored, remedies = [], []
+        if load_workspace_bindings(self.workspace_root):
+            ignored.append(f"{WORKSPACE_BINDINGS_KEY}:")
+            remedies.append(f"{BINDING_ENV_PREFIX}* variables")
+        if load_workspace_default_type(self.workspace_root) is not None and not _env_value(
+            self.env, DEFAULT_TYPE_ENV
+        ):
+            ignored.append(f"{WORKSPACE_DEFAULT_TYPE_KEY}:")
+            remedies.append(DEFAULT_TYPE_ENV)
+        if not ignored:
+            return
+        self._workspace_notice_printed = True
+        verb = "is" if len(ignored) == 1 else "are"
+        print(
+            f"type_registry: headless/CI run — ignoring the workspace bindings file "
+            f"{self.workspace_root / WORKSPACE_FILENAME} ({' and '.join(ignored)} {verb} "
+            f"honoured only in an interactive run; use {' / '.join(remedies)})",
+            file=sys.stderr,
+        )
 
     # -- detection --------------------------------------------------------------------------
 
@@ -1447,6 +1553,165 @@ def assert_not_shorthand(type_name, binding):
     return binding
 
 
+# -- JQL project / issuetype clauses (AISDLC-853: moved here from snapshot_fetch.py) --------
+# The two forms that name members, the equality `<field> = X` and the membership
+# `<field> in (X, Y)`, keyword case-insensitive, each value double-quoted, single-quoted or bare.
+# A clause negated with `NOT` asserts nothing about the binding and is skipped: `NOT <field> = X`
+# is the optional first group below, and a `NOT ( ... )` group is blanked by
+# _blank_negated_groups before the scan. `!=`, `not in (...)`, `~`, `is` and every other operator
+# and field are ignored on purpose (no JQL lexer here). Clause-shaped text INSIDE a quoted
+# literal (`summary ~ "project = X"`) is text, not a clause: the scan skips a keyword that falls
+# inside a literal (_quoted_spans) and resumes after the literal, while the quoted VALUE of a
+# real clause (`project = "X"`) is read as before — the ``jql project`` rung picks the member
+# from these values, so a false positive would route a run, not merely refuse it. The parser
+# lives here so the ``jql project`` rung of ``resolve`` and ``snapshot_fetch.jql_binding_conflict``
+# (the post-resolution cross-check) read ONE grammar; ``snapshot_fetch`` rebinds every name of
+# this section. ``re`` only: the import-clean invariant holds.
+_JQL_VALUE = r"""(?:"([^"]*)"|'([^']*)'|([^\s()"',]+))"""
+_JQL_CLAUSE_RE = re.compile(
+    r"""\b(?:(not)\s+)?(project|issuetype|type)(?:\s*=\s*"""
+    + _JQL_VALUE
+    + r"""|\s+in\s*\(([^)]*)\))""",
+    re.IGNORECASE,
+)
+_JQL_MEMBER_RE = re.compile(_JQL_VALUE)
+_JQL_NOT_GROUP_RE = re.compile(r"\bnot\s*\(", re.IGNORECASE)
+_JQL_KEYWORD_ALIASES = {"type": "issuetype"}
+
+
+def _blank_negated_groups(jql):
+    """``jql`` with every ``NOT ( ... )`` group removed — balanced parentheses, quotes respected,
+    an unbalanced group dropped to the end of the string. A negated group asserts nothing
+    positive about the binding, so none of the clauses inside it is read."""
+    out = []
+    i = 0
+    outer_quote = None
+    while i < len(jql):
+        ch = jql[i]
+        # A quoted literal is copied verbatim: a ``not (`` inside ``summary ~ "not (a"`` is
+        # text, not a group, and must not swallow the clauses that follow it.
+        if outer_quote is not None:
+            # A backslash escapes the next character inside a Jira text literal (``"a \" b"``):
+            # copy the pair so an escaped quote cannot close the literal early.
+            if ch == "\\" and i + 1 < len(jql):
+                out.extend((ch, jql[i + 1]))
+                i += 2
+                continue
+            if ch == outer_quote:
+                outer_quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "\"'":
+            outer_quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        match = _JQL_NOT_GROUP_RE.match(jql, i)
+        if match is None:
+            out.append(ch)
+            i += 1
+            continue
+        depth, quote, j = 0, None, match.end() - 1
+        while j < len(jql):
+            ch = jql[j]
+            if quote:
+                if ch == "\\" and j + 1 < len(jql):
+                    j += 2  # escaped character inside the literal: never a delimiter
+                    continue
+                if ch == quote:
+                    quote = None
+            elif ch in "\"'":
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(" ")
+        i = j + 1
+    return "".join(out)
+
+
+def _quoted_spans(text):
+    """``[(start, end), ...]`` — the quoted literals of ``text`` in order: a ``"..."`` or
+    ``'...'`` span (``end`` is the index after the closing quote), a backslash escaping the next
+    character inside it (Jira text search: ``"a \\" b"``), an unterminated literal running to
+    the end of the string — the reading ``_blank_negated_groups`` applies."""
+    spans = []
+    i, quote, start = 0, None, 0
+    while i < len(text):
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == quote:
+                spans.append((start, i + 1))
+                quote = None
+        elif ch in "\"'":
+            quote, start = ch, i
+        i += 1
+    if quote is not None:
+        spans.append((start, len(text)))
+    return spans
+
+
+def jql_binding_clauses(jql):
+    """``{"project": [...], "issuetype": [...]}`` — the values every POSITIVE ``project`` /
+    ``issuetype`` clause of ``jql`` asserts: the ``X`` of ``<field> = X`` and each member of
+    ``<field> in (X, Y)`` (``type``, the alias, is listed under ``issuetype``; keyword
+    case-insensitive; quoted or bare values, quotes stripped, in order of appearance). A clause
+    negated with ``NOT`` — ``NOT <field> = X``, or any clause inside a ``NOT ( ... )`` group —
+    is skipped, and so are ``!=``, ``not in (...)`` and the other operators; clause-shaped text
+    inside a quoted literal (``summary ~ "project = X"``) is text and asserts nothing. A JQL
+    that names neither field yields two empty lists."""
+    found = {"project": [], "issuetype": []}
+    text = _blank_negated_groups(jql or "")
+    spans = _quoted_spans(text)
+    pos = 0
+    while (match := _JQL_CLAUSE_RE.search(text, pos)) is not None:
+        keyword_at = match.start(2)
+        literal_end = next((end for start, end in spans if start <= keyword_at < end), None)
+        if literal_end is not None:
+            pos = literal_end  # a keyword inside a quoted literal: text — resume after it
+            continue
+        pos = match.end()
+        negated, keyword, members = match.group(1), match.group(2).lower(), match.group(6)
+        if negated:
+            continue
+        keyword = _JQL_KEYWORD_ALIASES.get(keyword, keyword)
+        if members is None:
+            found[keyword].append(next(g for g in match.group(3, 4, 5) if g is not None))
+        else:
+            for member in _JQL_MEMBER_RE.finditer(members):
+                found[keyword].append(next(g for g in member.groups() if g is not None))
+    return found
+
+
+def _jql_value_is_comparable(keyword, value):
+    """Whether a ``keyword = value`` clause can be compared with the binding offline: a purely
+    numeric value is a Jira id (either field), and a ``project`` value that is not key-shaped
+    (``_PROJECT_KEY_RE``, the override grammar) is a project NAME; neither has a counterpart in
+    the binding, so both are left to Jira."""
+    if value.isdigit():
+        return False
+    if keyword == "project" and not _PROJECT_KEY_RE.match(value.upper()):
+        return False
+    return True
+
+
+def jql_project_keys(jql):
+    """The comparable positive ``project`` values of ``jql`` — the ``X`` of ``project = X`` and
+    each member of ``project in (X, Y)``, key-shaped values only (a project NAME or a numeric id
+    is left to Jira; a negated clause is not read) — deduplicated in order of appearance. What
+    the ``jql project`` rung of ``resolve`` matches against the registered types' projects."""
+    values = jql_binding_clauses(jql)["project"]
+    return [v for v in dict.fromkeys(values) if _jql_value_is_comparable("project", v)]
+
+
 # -- resolve (design §5) --------------------------------------------------------------------
 
 
@@ -1463,6 +1728,11 @@ class Resolution:
     provisional: bool = False
     binding: "dict | None" = None
     candidates: list = field(default_factory=list)
+    # AISDLC-853: the type family a ``--type`` / batch ``type:`` named when it scoped the run and
+    # nothing picked the member (the create body's member question keys on it); never set on a
+    # resolved type and not in ``as_dict`` (its key list is pinned). A frontmatter ``type:`` never
+    # scopes a run: it must be a concrete name (D5, AISDLC-856).
+    family: "str | None" = None
 
     @property
     def ambiguous(self):
@@ -1498,6 +1768,9 @@ def resolve(
     registry,
     *,
     explicit_type=None,
+    project=None,
+    parent=(),
+    jql=None,
     batch=None,
     batch_items=None,
     items_are_ids=True,
@@ -1507,50 +1780,99 @@ def resolve(
     headless=None,
     workspace=None,
     binding=True,
+    default_type=None,
+    default_origin=None,
 ):
     """Run the design §5 resolution ladder and return a ``Resolution``.
 
-    Rungs, strongest first:
+    Rungs, strongest first (``RESOLVE_RUNGS``: the printed rung is the strongest one that
+    produced the surviving type):
 
     1. ``--type`` — ``explicit_type``; an unregistered name is a ``ResolveError`` listing the
-       registered types.
-    2. ``batch type`` — ``batch`` is a YAML path, read through ``read_batch`` unless the
-       caller already did: ``batch_items`` is that ``(type, items)`` pair (a batch-root
-       consumer reads a pipe or ``/dev/stdin`` exactly once) and ``batch`` then only names
-       the file in messages. A mapping root with ``type`` and ``items`` is the mapping form
-       and its ``type`` is the signal (a disagreeing ``explicit_type`` is an error, D1). A
-       bare list root is the legacy form: no rung-2 signal. Any item — in either form — that
-       is a mapping carrying a ``type`` key is an error (D2: per-item types are rejected).
-       Bare string items join ``ids`` when ``items_are_ids`` (the default — a batch of ids,
-       as the ``resolve`` CLI takes); an entry-grammar caller (the speedrun batch, where
-       every item is a mapping) passes ``items_are_ids=False`` so a bare string is its own
-       malformed-entry error — never an id signal, never a D5 error. Any other root shape is
-       an error.
-    3. deterministic signals — ``artifact`` (a markdown path): a string frontmatter ``type``
-       is ``frontmatter type``; else its parent directory name against every type's ``dirs``
-       is ``artifact dir`` AND its stem joins ``ids`` (so a stem owned by another type is a
-       conflict, not a silent directory win). Every id goes through ``candidates()``; a
-       non-provisional match is ``id grammar``. One type across the deterministic signals
-       resolves it at the strongest rung that produced it; two or more is a ``conflicting
-       type signals`` error (never a question). With an explicit or batch type, rung-3
-       signals are evaluated only to detect a deterministic signal for a DIFFERENT type
-       (error). Provisional-only candidates resolve with ``provisional=True`` when they
-       single out one type. An id no type owns is no signal in an interactive run; in a
-       headless run with neither an explicit nor a batch type it is an error (D5: headless
-       never guesses) — an artifact stem is never held to that rule.
-    4. (interactive classification / picker — the generic create body, for a free-text idea,
+       registered types. A type family with one member resolves to that member here (design
+       §3.2.2); a family with two or more members is a SCOPE (AISDLC-853): the run narrows to
+       its members and the rungs below pick the member — nothing deciding is the ambiguous
+       verdict of rung 5, never the legacy default.
+    2. ``--project`` — ``project`` (a Jira project key, else a usage error, ``exit_code`` 2)
+       or the batch root's ``project:`` (reported as ``batch type``; a CLI key that disagrees
+       with it is an error): the registered type whose EFFECTIVE binding is bound to it. With
+       a family scoped, the one member bound to it is chosen — exact, like ``--type
+       <member>``, so a later signal naming a sibling is a conflict with the key as origin;
+       with a chosen type it must be that type's project (the conflict grammar otherwise);
+       alone, one owner resolves and several standalone owners — or several members sharing
+       the key under an override — are one ambiguous signal. A key no type (no member of the
+       named family) is bound to is an error naming the projects. The bindings table is read
+       ONLY when a key has to be matched (here, or by the ``jql project`` rung), so a caller
+       giving none reads no override; with ``binding`` the chosen type ALSO owns the key the
+       bare ``JIRA_PROJECT`` shorthand binds it to (``owners_of``), the binding the result
+       reports.
+    3. ``batch type`` — ``batch`` is a YAML path, read through ``read_batch`` unless the
+       caller already did: ``batch_items`` is that ``(type, project, items)`` triple (the older
+       ``(type, items)`` pair is accepted; a batch-root consumer reads a pipe or
+       ``/dev/stdin`` exactly once) and ``batch`` then only names the file in messages. A
+       mapping root with ``type`` and ``items`` is the mapping form and its ``type`` is the
+       signal (an ``explicit_type`` that is neither the same concrete type nor the other's
+       family is an error, D1). A bare list root is the legacy form: no rung-2 signal. Any
+       item — in either form — that is a mapping carrying a ``type`` key is an error (D2:
+       per-item types are rejected). Bare string items join ``ids`` when ``items_are_ids``
+       (the default — a batch of ids, as the ``resolve`` CLI takes); an entry-grammar caller
+       (the speedrun batch, where every item is a mapping) passes ``items_are_ids=False`` so a
+       bare string is its own malformed-entry error — never an id signal, never a D5 error.
+       Any other root shape is an error.
+    4. deterministic signals — ``artifact`` (a markdown path): a string frontmatter ``type`` must
+       be a concrete registered name and is ``frontmatter type``; a family or unknown name is
+       ``ResolveError`` (a stored value is never a scope: D5, AISDLC-856); else its parent
+       directory name against every type's ``dirs`` is ``artifact dir`` AND its stem joins ``ids``
+       (so a stem owned by another type is a conflict, not a silent directory win).
+       Every id goes through ``candidates()``; a non-provisional match is ``id grammar``.
+       Every ``parent`` key — and, while a family scoped the run (or, softly, while a
+       multi-member workspace default family is all that scopes it), every batch entry's
+       ``parent_key`` — is ``parent key``: the parent-bearing types (``batch.extra_fields``
+       lists ``parent_key``, the batch validator's own gate; ``rfe`` is not one) whose
+       ``parent_key_pattern_effective`` admits it, the alignment ``condition.prefix`` breaking
+       a tie; a key none admits is an error while every scoped type is parent-bearing and no
+       signal otherwise (the task schema judges it at write time, as before). Each comparable
+       positive ``project`` value of ``jql`` (``jql_project_keys``) is ``jql project``: the
+       types bound to it, an unbound value being an error naming the projects. The signals are
+       gathered over the WHOLE registry and the scope is applied once: a signal wholly outside
+       a scoped family is a conflict with the family (every such pair in one message), the
+       rest narrow to the members; one type across the deterministic signals resolves it at
+       the strongest rung that produced it; two or more is a ``conflicting type signals``
+       error (never a question). With a chosen type, the signals are evaluated only to detect
+       a deterministic signal for a DIFFERENT type (error). Provisional-only candidates
+       resolve with ``provisional=True`` when they single out one type. An id no type owns is
+       no signal in an interactive run; in a headless run with no chosen type it is an error
+       (D5: headless never guesses; under a family the remedy names ``--type <member>`` and
+       ``--project <KEY>``) — an artifact stem is never held to that rule.
+    5. (interactive classification / picker — the generic create body, for a free-text idea,
        through the ``classification`` digest, design §6 stage 1; here the ambiguous result is
-       its hook): several candidates and nothing deterministic -> headless
-       (``is_headless(env, headless)``, ``env`` defaulting to the registry's and a registry
-       built with ``headless=True`` counting as headless) raises
-       ``ResolveError`` with ``exit_code`` 3 naming the candidates; interactive returns a
-       ``Resolution`` with ``type_name None`` and ``candidates`` filled.
-    5. ``legacy default`` — no signal at all -> ``rfe`` when registered, else an error.
+       its hook): several candidates and nothing deterministic, or a scoped family nothing
+       decided -> headless (``is_headless(env, headless)``, ``env`` defaulting to the
+       registry's and a registry built with ``headless=True`` counting as headless) raises
+       ``ResolveError`` with ``exit_code`` 3 naming the candidates (and, under a family, both
+       remedies — ``--type <member>`` alone when a ``--project`` / ``project:`` key was given
+       and left several members); interactive returns a ``Resolution`` with ``type_name
+       None``, ``candidates`` filled and ``family`` set when a family scoped the run.
+    6. ``workspace default`` (AISDLC-947) — no signal at all and no family scope, and a
+       workspace default type: ``default_type`` (with ``default_origin``, the source named in
+       messages). Only the caller decides it: the ``resolve`` CLI passes
+       ``TypeRegistry.workspace_default_type()`` — ``RFE_CREATOR_DEFAULT_TYPE`` in every mode,
+       else the workspace file's ``default_type:`` in an interactive run — while the entry
+       scripts pass none (the skills hand them ``--type`` after Step 0), so their legacy
+       default is unchanged. A concrete type (or a single-member family's
+       member) resolves here; a family with two or more members is the scoped family nothing
+       decided of rung 5 (ambiguous over its members), exactly as ``--type <family>`` with no
+       signal. Every explicit signal above wins over it silently; the name is checked up front,
+       so an unknown one is a ``ResolveError`` (exit 1) whatever decides the run.
+    7. ``legacy default`` — no signal at all, no family scope and no workspace default ->
+       ``rfe`` when registered, else an error.
 
     The binding on the result is ``desc.binding(env, workspace, shorthand=True)`` — the bare
-    ``JIRA_PROJECT`` / ``JIRA_ISSUE_TYPE`` shorthand applies to the resolved type only.
-    ``workspace`` is the mapping ``TypeRegistry.workspace_bindings`` returned; a headless run
-    whose resolved binding was overridden from the workspace is refused (§3.2.1 g). With
+    ``JIRA_PROJECT`` / ``JIRA_ISSUE_TYPE`` shorthand applies to the resolved type only (and,
+    once a type is chosen, the ``--project`` and ``jql project`` rungs take the key it binds
+    that type to as the chosen type's own, beside the shorthand-free table). ``workspace`` is
+    the mapping ``TypeRegistry.workspace_bindings`` returned; a headless run whose resolved
+    binding was overridden from the workspace is refused (§3.2.1 g). With
     ``binding=False`` the caller wants the type verdict only (``type_name``, ``rung``,
     ``desc``): the RESOLVED type's binding is not computed — its overrides are neither read
     nor validated, so a caller that would never apply them cannot fail on them —
@@ -1558,28 +1880,81 @@ def resolve(
     refusal, which belongs to the binding, is skipped with it. The id rungs are deliberately
     NOT affected: ``candidates()`` always matches over effective bindings (an overridden
     write prefix decides ownership), so when ids are resolved a malformed override in the
-    environment still raises ``RegistryError`` whatever ``binding`` says. The batch-root
-    consumers pass ``binding=False`` together with ``items_are_ids=False`` and so never reach
-    that path (PR-3b); the writers take the binding (PR-3c).
+    environment still raises ``RegistryError`` whatever ``binding`` says — and so do a
+    ``project`` / ``project:`` / ``jql`` value (the bindings table) and a ``parent`` key (the
+    effective patterns), each read only when given. The batch-root consumers pass
+    ``binding=False`` together with ``items_are_ids=False`` and so never reach that path
+    (PR-3b); the writers take the binding (PR-3c).
     """
     if env is None:
         env = registry.env
     headless_run = is_headless(env, bool(headless) or registry.headless)
     registered = registry.names()
     registered_text = ", ".join(registered) or "(none)"
+    descs = {name: registry.get(name) for name in registered}
+    # The bindings table, computed LAZILY on the first key that has to be matched (a --project,
+    # a batch project:, a --jql project value): a caller giving none reads no override, which
+    # is what keeps the binding=False contract (a malformed RFE_CREATOR_BINDING_* value cannot
+    # fail a caller that would never apply it). A RegistryError propagates, as candidates() does.
+    table = {}
 
-    def known(name, where):
-        """The concrete name behind ``name``: a single-member family answers through its sole
-        member (design §3.2.2); unknown -> ``ResolveError`` with the registered list; a family
-        with no or several members -> ``canonical()``'s own text."""
+    def _discriminator(bound):
+        return str(bound.get(_TRACKER_PROJECT_KEY.get(bound.get("tracker"), "project")) or "")
+
+    def project_of(name):
+        """The tracker's discriminator of ``name``'s effective binding over the shorthand-free
+        table (``project`` for jira, ``repo`` for github — never the literal ``project``): what
+        the error texts list."""
+        if not table:
+            table.update(registry.bindings(env, workspace))
+        return _discriminator(table[name])
+
+    shorthand_project = {}  # the chosen type's shorthand-aware discriminator, read once
+
+    def owners_of(key):
+        """The registered types bound to ``key`` over the table — PLUS the chosen type when the
+        bare ``JIRA_PROJECT`` shorthand binds it to ``key``. The shorthand applies to the
+        RESOLVED type only and the result reports that binding (``binding``), so a key naming
+        it is the chosen type's own, exactly as ``snapshot_fetch.jql_binding_conflict`` finds
+        it against ``Resolution.binding`` after resolution. Additive on purpose: the
+        descriptor's own key keeps its owner under the shorthand (D1 (a) holds), and a
+        ``--project`` pick that fixes ``chosen`` mid-ladder can only ADD that member to a later
+        rung's owners, never remove one. Under ``binding=False`` the shorthand stays unread (the
+        batch-root consumers' documented contract: no ``JIRA_PROJECT`` value is read or
+        validated there), and so it is while no type is chosen — a family scope has no member
+        to apply it to."""
+        owners = [n for n in registered if project_of(n).casefold() == key.casefold()]
+        if binding and chosen is not None and chosen not in owners:
+            if chosen not in shorthand_project:
+                shorthand_project[chosen] = _discriminator(
+                    descs[chosen].binding(env, workspace=workspace, shorthand=True)
+                )
+            if shorthand_project[chosen].casefold() == key.casefold():
+                owners = [n for n in registered if n in owners or n == chosen]
+        return owners
+
+    def projects_text(names):
+        return ", ".join(f"{n}: {project_of(n)}" for n in names)
+
+    def scoped(name, where):
+        """``(concrete or None, family or None, scope)`` for a type name: a type ->
+        ``(name, None, [name])``; a single-member family -> the same for its member
+        (``canonical()``, design §3.2.2); a family with two or more members ->
+        ``(None, name, members)`` (AISDLC-853: a scope, not a type); unknown -> ``ResolveError``
+        with the registered list; a family with no member -> ``canonical()``'s own text."""
+        if name in registry.families():
+            members = registry.members(name)
+            if len(members) >= 2:
+                return None, name, list(members)
         try:
-            return registry.canonical(name)
+            concrete = registry.canonical(name)
         except KeyError as exc:
             if name in registry.families():
                 raise ResolveError(exc.args[0]) from None
             raise ResolveError(
                 f"unknown type {name!r} ({where}); registered types: {registered_text}"
             ) from None
+        return concrete, None, [concrete]
 
     def resolved(name, rung, provisional):
         desc = registry.get(name)
@@ -1594,73 +1969,281 @@ def resolve(
             )
         return Resolution(name, desc, rung, provisional, effective, [])
 
-    # rung 1 — the spelling as given is kept for the messages; the concrete name decides
+    # rung 1 — the spelling as given is kept for the messages; the concrete name decides.
+    # ``chosen`` is the concrete type one input fixed (--type, the batch type:, a --project /
+    # project: pick); until then ``family`` / ``scope`` narrow every later signal.
     explicit_given = explicit_type
+    chosen, chosen_rung, family, scope = None, None, None, list(registered)
     if explicit_type is not None:
-        explicit_type = known(explicit_type, "--type")
+        chosen, family, scope = scoped(explicit_type, "--type")
+        chosen_rung = "--type" if chosen is not None else None
+    family_label = f"--type {explicit_given}" if family is not None else None
+
+    # the workspace default (AISDLC-947): checked now — an unknown name is an error whatever
+    # decides the run — and used only when nothing else does (below the deterministic signals)
+    default_where = default_origin or WORKSPACE_DEFAULT_RUNG
+    default_scope = scoped(default_type, default_where) if default_type else None
+
+    # the --project value grammar: a usage error, before anything is read
+    if project is not None and not _PROJECT_KEY_RE.match(project):
+        raise ResolveError(
+            f"--project {project!r} is not a Jira project key (expected {_PROJECT_KEY_RE.pattern})",
+            2,
+        )
 
     # rung 2 — (item_id, strict): strict ids are the caller's and the batch's; a derived
     # artifact stem is not (D5 applies to strict ids only).
     id_list = [(i, True) for i in ids if isinstance(i, str) and i]
-    batch_type, batch_ids = None, []
+    batch_type, batch_project, batch_ids, batch_parents = None, None, [], []
     if batch_items is not None:
         if batch is None:
             raise ValueError("resolve(batch_items=...) needs batch: the file name for messages")
-        batch_type, items = batch_items
-        batch_ids = _batch_item_ids(batch, items)
+        if len(batch_items) == 3:
+            batch_type, batch_project, items = batch_items
+        else:
+            batch_type, items = batch_items
+        batch_ids, batch_parents = _batch_items(batch, items)
     elif batch is not None:
-        batch_type, batch_ids = _batch_signal(batch)
+        batch_type, batch_project, batch_ids, batch_parents = _batch_signal(batch)
     if batch_type is not None:
         batch_given = batch_type
-        batch_type = known(batch_type, f"{batch} type:")
-        if explicit_type is not None and explicit_type != batch_type:
-            raise ResolveError(
-                f"--type {explicit_given} disagrees with {batch} type: {batch_given}; both are "
-                f"explicit, so neither is guessed — pass one or make them agree (PR-3 D1)"
-            )
+        b_chosen, b_family, b_scope = scoped(batch_type, f"{batch} type:")
+        if explicit_type is not None:
+            # D1, relaxed for families (AISDLC-853): the same concrete type, or one names the
+            # other's family (`--type initiative` over a `type: initiative-rhaistrat` file and
+            # the reverse both agree).
+            if chosen is not None and b_chosen is not None:
+                agree = chosen == b_chosen
+            elif chosen is not None:
+                agree = chosen in b_scope
+            elif b_chosen is not None:
+                agree = b_chosen in scope
+            else:
+                agree = family == b_family
+            if not agree:
+                raise ResolveError(
+                    f"--type {explicit_given} disagrees with {batch} type: {batch_given}; both are "
+                    f"explicit, so neither is guessed — pass one or make them agree (PR-3 D1)"
+                )
+        if chosen is None and b_chosen is not None:
+            # a concrete batch type (alone, or under a family --type): the member is chosen
+            chosen, chosen_rung, scope = b_chosen, "batch type", [b_chosen]
+            family, family_label = None, None
+        elif chosen is None:
+            family, scope = b_family, b_scope
+            family_label = family_label or f"{batch} type: {batch_given}"
     if items_are_ids:
         id_list.extend((i, True) for i in batch_ids)
-    chosen = explicit_type if explicit_type is not None else batch_type
 
-    # rung 3 signals: (rung, label, candidate type names)
+    # rung 3 signals: (rung, label, candidate type names), gathered over the WHOLE registry —
+    # the scope is applied ONCE, at the aggregation below, so every conflicting pair renders in
+    # one message as it always did.
     deterministic = []
     provisional = []
+
+    def take(rung, label, names, provisional_match=False):
+        if provisional_match:
+            provisional.append((label, names))
+        else:
+            deterministic.append((rung, label, names))
+
+    # --project (an explicit key, or the batch root's project:) — the first binding read, if any
+    chosen_origin = f"{chosen_rung} {chosen}" if chosen is not None else None
+    if batch_project is not None and project is not None and batch_project != project:
+        raise ResolveError(
+            f"--project {project} disagrees with {batch} project: {batch_project}; both are "
+            f"explicit, so neither is guessed — pass one or make them agree"
+        )
+    if project is not None:
+        key, key_label, key_rung = project, f"--project {project}", "--project"
+    elif batch_project is not None:
+        key, key_label, key_rung = batch_project, f"{batch} project: {batch_project}", "batch type"
+    else:
+        key = key_label = key_rung = None
+    if key is not None:
+        owners = owners_of(key)
+        if not owners:
+            if family is None:
+                raise ResolveError(
+                    f"{key_label} names no registered type's project ({projects_text(registered)})"
+                )
+            raise ResolveError(
+                f"{key_label} names no member of type family {family!r} ({projects_text(scope)})"
+            )
+        if chosen is not None:
+            if chosen not in owners:
+                raise ResolveError(
+                    f"conflicting type signals: {chosen_origin} vs {key_label} -> "
+                    f"{'/'.join(owners)}; a run is single-typed — split the input by type"
+                )
+        else:
+            in_scope = [n for n in owners if n in scope]
+            if family is not None and not in_scope:
+                raise ResolveError(
+                    f"{key_label} names no member of type family {family!r} "
+                    f"({projects_text(scope)})"
+                )
+            if len(in_scope) == 1:
+                # exact: the member is fixed and the family is done; the KEY is the origin of
+                # any later conflict ("--project ACME vs GLOBEX-1 -> brief-globex")
+                chosen, chosen_rung, chosen_origin = in_scope[0], key_rung, key_label
+                family, family_label, scope = None, None, [chosen]
+            else:
+                take(key_rung, key_label, in_scope)  # several standalone owners of one project
+
     if artifact is not None:
         fm_type, dir_name, stem = _artifact_signal(artifact)
         if fm_type is not None:
-            # The file's spelling stays in the label (a restored artifact may carry a family
-            # name); the candidate is the concrete type.
-            fm_canon = known(fm_type, f"{artifact} frontmatter type:")
-            deterministic.append(("frontmatter type", f"{artifact} (type: {fm_type})", [fm_canon]))
+            # -- D5 (AISDLC-856), rung 3 strict: a stored type name is compared as written. A
+            # frontmatter `type:` must be a concrete registered name; a family name is refused
+            # like any other foreign name (rungs 1 and 2 keep the family scope of AISDLC-853).
+            if fm_type not in registered:
+                raise ResolveError(
+                    f"unknown type {fm_type!r} ({artifact} frontmatter type:); registered "
+                    f"types: {registered_text}"
+                )
+            take("frontmatter type", f"{artifact} (type: {fm_type})", [fm_type])
+            # -- end D5 hunk
         else:
             owners = [d.name for d in registry if dir_name and dir_name in _artifact_dirs(d)]
             if owners:
-                deterministic.append(("artifact dir", f"{artifact} (dir {dir_name})", owners))
+                take("artifact dir", f"{artifact} (dir {dir_name})", owners)
             id_list.append((stem, False))
     for item_id, strict in id_list:
         found = registry.candidates(item_id, env, workspace)
         if not found.matches:
             if strict and headless_run and chosen is None:
+                remedy = "--type (PR-3 D5)"
+                if family is not None:
+                    remedy = "--type <member> or --project <KEY>"
                 raise ResolveError(
                     f"no registered type owns id {item_id!r} (registered types: "
                     f"{registered_text}); a headless run never guesses — fix the id or pass "
-                    f"--type (PR-3 D5)"
+                    f"{remedy}"
                 )
             continue
-        if found.provisional:
-            provisional.append((item_id, found.names))
-        else:
-            deterministic.append(("id grammar", item_id, found.names))
+        take("id grammar", item_id, found.names, provisional_match=found.provisional)
+
+    # parent key (AISDLC-853): every --parent, and the batch entries' parent_key only while a
+    # family scope is open — under a chosen type the batch validator's per-entry protocol stays
+    # the verdict. The claimants are the PARENT-BEARING types (batch.extra_fields lists
+    # parent_key, the validator's own gate: rfe is out, its patterns are split-children-only)
+    # whose effective pattern admits the key; the patterns are read only when a parent is given.
+    bearing = [
+        n for n in registered if "parent_key" in (descs[n].get("batch.extra_fields", None) or [])
+    ]
+    # A workspace default naming a multi-member family (AISDLC-947) reads the batch entries'
+    # parent_key as `--type <family>` does — they pick the member — but softly and last: it is
+    # the lowest rung, so it runs after the ids, the artifact and the JQL project and only when
+    # none of them (nor --parent) decided anything, a key no member admits is no signal (never an
+    # error), and an explicit type, family or project key above it leaves the entries alone.
+    default_members = None
+    if family is None and chosen is None and default_scope is not None:
+        if default_scope[1] is not None:
+            default_members = default_scope[2]
+
+    def read_parent_keys(parent_inputs):
+        for label, parent_key, soft in parent_inputs:
+            claim = []
+            for name in bearing:
+                if soft and name not in default_members:
+                    continue
+                pattern = descs[name].parent_key_pattern_effective(env, workspace)
+                if pattern and re.fullmatch(pattern, parent_key):
+                    claim.append(name)
+            if len(claim) > 1:
+                # the alignment condition prefix as tie-break: an Outcome key beats another
+                # member's local split parent
+                prefixed = [
+                    n
+                    for n in claim
+                    if any(
+                        parent_key.startswith(p) for p in descs[n].condition_prefixes("parent_key")
+                    )
+                ]
+                claim = prefixed or claim
+            if not claim:
+                if soft or any(n not in bearing for n in parent_scope):
+                    # a non-bearing type (rfe) is still possible: no signal, the resolved type's
+                    # task schema judges the value at write time as before
+                    continue
+                raise ResolveError(
+                    f"{label} matches no parent-key pattern of "
+                    + ", ".join(
+                        f"{n} ({descs[n].parent_key_pattern_effective(env, workspace)})"
+                        for n in parent_scope
+                    )
+                )
+            take("parent key", label, claim)
+
+    # AISDLC-947: while nothing explicit chose, scoped or decided the run, the workspace default
+    # scopes the --parent pass as `--type <name>` would, so a parent no type of that scope admits
+    # is the same error instead of a value that only fails at write time; an id, an artifact,
+    # --project or a JQL project already given keeps winning silently.
+    parent_scope = scope
+    if (
+        chosen is None
+        and family is None
+        and not deterministic
+        and not provisional
+        and jql is None
+        and default_scope is not None
+    ):
+        parent_scope = default_scope[2]
+    parent_inputs = [(f"--parent {k}", k, False) for k in (parent or ())]
+    if family is not None:
+        parent_inputs += [(f"{batch} item {i} parent_key {k}", k, False) for i, k in batch_parents]
+    read_parent_keys(parent_inputs)
+
+    # jql project (AISDLC-853): each comparable positive project value names the types bound to
+    # it; issuetype clauses are not read (members of a family share the issue type, and
+    # snapshot_fetch's jql_binding_conflict cross-checks the query after resolution)
+    if jql is not None:
+        for value in jql_project_keys(jql):
+            owners = owners_of(value)
+            if not owners:
+                if family is None:
+                    raise ResolveError(
+                        f"--jql names project {value}, which no registered type is bound to "
+                        f"({projects_text(registered)})"
+                    )
+                raise ResolveError(
+                    f"--jql names project {value}, which no member of type family {family!r} "
+                    f"is bound to ({projects_text(scope)})"
+                )
+            take("jql project", f"--jql project {value}", owners)
+
+    if default_members is not None and not deterministic:
+        read_parent_keys([(f"{batch} item {i} parent_key {k}", k, True) for i, k in batch_parents])
 
     if chosen is not None:
         conflicts = [(label, names) for _, label, names in deterministic if chosen not in names]
         if conflicts:
-            origin = "--type" if explicit_type is not None else "batch type"
             raise ResolveError(
-                f"conflicting type signals: {origin} {chosen} vs {_render_pairs(conflicts)}; a "
+                f"conflicting type signals: {chosen_origin} vs {_render_pairs(conflicts)}; a "
                 f"run is single-typed — split the input by type"
             )
-        return resolved(chosen, "--type" if explicit_type is not None else "batch type", False)
+        return resolved(chosen, chosen_rung, False)
+
+    if family is not None:
+        # the scope, applied once: a signal wholly outside the family conflicts with it (every
+        # such pair in one message, as under a chosen type); the rest narrow to the members
+        outside = [
+            (label, names) for _, label, names in deterministic if not set(names) & set(scope)
+        ]
+        if outside:
+            raise ResolveError(
+                f"conflicting type signals: {family_label} vs {_render_pairs(outside)}; a run "
+                f"is single-typed — split the input by type"
+            )
+        deterministic = [
+            (rung, label, [n for n in names if n in scope]) for rung, label, names in deterministic
+        ]
+        provisional = [
+            (label, kept)
+            for label, names in provisional
+            if (kept := [n for n in names if n in scope])
+        ]
 
     if deterministic:
         common = set(deterministic[0][2])
@@ -1689,6 +2272,17 @@ def resolve(
         ambiguous = [n for n in registered if n in union]
         labels = [label for label, _ in provisional]
         only_provisional = True
+    elif family is not None:
+        # a scoped family nothing decided: ambiguous over its members, never the legacy default
+        ambiguous, labels, only_provisional = list(scope), [], False
+    elif default_scope is not None:
+        # the workspace default: a concrete type resolves; a family with several members is
+        # the scoped family nothing decided, exactly as `--type <family>` with no signal
+        d_chosen, d_family, d_members = default_scope
+        if d_chosen is not None:
+            return resolved(d_chosen, WORKSPACE_DEFAULT_RUNG, False)
+        family, family_label = d_family, f"{default_where}: {default_type}"
+        ambiguous, labels, only_provisional = list(d_members), [], False
     else:
         if LEGACY_DEFAULT_TYPE in registry:
             return resolved(LEGACY_DEFAULT_TYPE, LEGACY_DEFAULT_RUNG, False)
@@ -1697,13 +2291,21 @@ def resolve(
             f"registered; pass --type (registered types: {registered_text})"
         )
 
+    if family is not None:
+        labels = [family_label] + labels  # the one place the family label joins the signals
     if headless_run:
+        tail = "--type"
+        if family is not None:
+            # both remedies — unless a key (--project, the batch root's project:) was given and
+            # left several members (a project shared under an override): a member's name alone
+            # decides then
+            tail = "--type <member>" if key is not None else "--type <member> or --project <KEY>"
         raise ResolveError(
             f"ambiguous type for {', '.join(labels)}: candidates {', '.join(ambiguous)} — pass "
-            f"--type",
+            f"{tail}",
             exit_code=EXIT_AMBIGUOUS,
         )
-    return Resolution(None, None, None, only_provisional, None, ambiguous)
+    return Resolution(None, None, None, only_provisional, None, ambiguous, family)
 
 
 def _render_pairs(pairs):
@@ -1721,15 +2323,19 @@ def _load_yaml(path, what):
 
 
 def read_batch(path):
-    """``(type or None, items)`` for a batch file — the ONE parser of the batch root, shared by
-    ``resolve`` (rung 2), ``validate_batch_input.py`` and ``next_rfe_id.py --from-batch``.
+    """``(type or None, project or None, items)`` for a batch file — the ONE parser of the batch
+    root, shared by ``resolve`` (rung 2), ``validate_batch_input.py`` and
+    ``next_rfe_id.py --from-batch``.
 
-    Two root forms (design §5 rung 2): the legacy bare list (``type`` is ``None``; the list is
-    returned as is) and the mapping form ``{type: <t>, items: [...]}`` whose keys are EXACTLY
-    ``type`` (a non-empty string, returned stripped) and ``items`` (a list). Every other root —
-    a missing or extra key, a non-list ``items``, another ``type`` shape, an unreadable file or
-    invalid YAML — raises ``ResolveError`` (``exit_code`` 1). The items are not inspected here:
-    the per-item ``type`` rule (D2) belongs to the ladder (``resolve``), so a caller can map the
+    Two root forms (design §5 rung 2): the legacy bare list (``type`` and ``project`` are
+    ``None``; the list is returned as is) and the mapping form ``{type: <t>, items: [...]}``
+    whose keys are ``type`` (a non-empty string, returned stripped), ``items`` (a list) and,
+    optionally, ``project`` (AISDLC-853: a Jira project key, returned stripped — the file's
+    ``--project`` for its ``type:``, what names the member of a type family). Every other root —
+    a missing or unexpected key, a non-list ``items``, another ``type`` shape, a ``project`` that
+    is not key-shaped, an unreadable file or invalid YAML — raises ``ResolveError``
+    (``exit_code`` 1). The items are not inspected here: the per-item ``type`` rule (D2) and the
+    entries' ``parent_key`` signals belong to the ladder (``resolve``), so a caller can map the
     shape errors of the file to its own usage-error code and leave the content errors to
     ``resolve``.
     """
@@ -1741,15 +2347,25 @@ def read_batch(path):
         items = data["items"]
         if not isinstance(items, list):
             raise ResolveError(f"{path}: 'items' must be a list, got {_shape(items)}")
-        extra = [str(key) for key in data if key not in BATCH_MAPPING_KEYS]
+        project = data.get("project")
+        if project is not None and (
+            not isinstance(project, str) or not _PROJECT_KEY_RE.match(project.strip())
+        ):
+            raise ResolveError(
+                f"{path}: 'project' must be a Jira project key (expected "
+                f"{_PROJECT_KEY_RE.pattern}), got {project!r}"
+            )
+        extra = [
+            str(key) for key in data if key not in BATCH_MAPPING_KEYS + BATCH_MAPPING_OPTIONAL_KEYS
+        ]
         if extra:
             raise ResolveError(
-                f"{path}: the mapping form takes exactly the keys 'type' and 'items'; unexpected "
-                f"key(s): {', '.join(extra)}"
+                f"{path}: the mapping form takes the keys 'type' and 'items' (and optionally "
+                f"'project'); unexpected key(s): {', '.join(extra)}"
             )
-        return batch_type.strip(), items
+        return batch_type.strip(), (project.strip() if project else None), items
     if isinstance(data, list):
-        return None, data
+        return None, None, data
     raise ResolveError(
         f"{path}: expected a list of items (legacy form) or a mapping with 'type' and 'items' "
         f"(mapping form), got {_shape(data)}"
@@ -1757,13 +2373,19 @@ def read_batch(path):
 
 
 def _batch_signal(path):
-    """``(type or None, string item ids)`` for a batch file (design §5 rung 2, D1/D2)."""
-    batch_type, items = read_batch(path)
-    return batch_type, _batch_item_ids(path, items)
+    """``(type or None, project or None, string item ids, (index, parent_key) pairs)`` for a
+    batch file (design §5 rung 2, D1/D2; AISDLC-853 for the project and the parents)."""
+    batch_type, project, items = read_batch(path)
+    ids, parents = _batch_items(path, items)
+    return batch_type, project, ids, parents
 
 
-def _batch_item_ids(path, items):
-    ids = []
+def _batch_items(path, items):
+    """``(string item ids, (index, parent_key) pairs)`` of a batch's items. The parents are
+    collected here whatever ``items_are_ids`` says (an entry field is never a bare-string id);
+    ``resolve`` READS them only while a family scope is open (AISDLC-853) — under a chosen type
+    the batch validator's per-entry protocol is the verdict, unchanged."""
+    ids, parents = [], []
     for index, item in enumerate(items):
         if isinstance(item, dict) and "type" in item:
             raise ResolveError(
@@ -1773,7 +2395,11 @@ def _batch_item_ids(path, items):
             )
         if isinstance(item, str) and item.strip():
             ids.append(item.strip())
-    return ids
+        elif isinstance(item, dict):
+            parent_key = item.get("parent_key")
+            if isinstance(parent_key, str) and parent_key.strip():
+                parents.append((index, parent_key.strip()))
+    return ids, parents
 
 
 def _artifact_signal(path):
@@ -1856,6 +2482,7 @@ LAUNCH_KEYS = (
     "PARENT_FIELD",
     "PARENT_KEY_SET",
     "PROJECT",
+    "BINDING_ENV",
     "PARENT_KEY_PREFIX",
     "STATE_PREFIX",
     "POLL_PREFIX",
@@ -1935,8 +2562,9 @@ def dimension_key_collisions(names):
 
 # Interactive skills poll through a second prefix the descriptor does not carry (tmp/<type>-poll-).
 _POLL_FILE_PREFIX = "tmp/{type}-poll-"
-# The identity.<tracker> key that names the project a type writes to, per tracker — what the
-# PROJECT launch var renders (the descriptor value, like KEY_PREFIX; never the binding overlay).
+# The identity.<tracker> key that names the project a type writes to, per tracker — the field
+# the PROJECT launch var renders from the EFFECTIVE binding (AISDLC-947; KEY_PREFIX and
+# PARENT_KEY_PREFIX stay descriptor values).
 _TRACKER_PROJECT_KEY = {"jira": "project", "github": "repo"}
 _ASSESS_STAGING = "tmp/rfe-assess/single"
 
@@ -1956,7 +2584,40 @@ def _dimension_condition(dim):
     return "always"
 
 
-def launch_vars(desc, stage):
+def binding_env_assignments(desc, env=None, workspace=None):
+    """``[(variable, value)]``: the typed ``RFE_CREATOR_BINDING_<TYPE>_*`` assignments that carry
+    the workspace file's overrides of ``desc`` to the writers (AISDLC-947), in ``project,
+    issue_type, local_prefix`` order — each field the ``workspace`` mapping overrides and the
+    environment — the typed variables, or the bare shorthand, which outranks the file
+    (default: the registry's environment) — does not, so a writer run
+    with them sees the binding ``desc.binding(env, workspace=workspace)`` reports. Empty
+    without a workspace mapping — always so in a headless run, where
+    ``TypeRegistry.workspace_bindings`` hands out ``{}``."""
+    if not workspace:
+        return []
+    from_file = desc._workspace_overrides(workspace)
+    if not from_file:
+        return []
+    if env is None:
+        env = desc._env if desc._env is not None else os.environ
+    # The bare JIRA_PROJECT / JIRA_ISSUE_TYPE shorthand is an environment source too: it
+    # outranks the file, so a field it covers is not re-emitted from the file — the writers
+    # then refuse the shorthand exactly as they do without the file.
+    from_env = {**desc._shorthand_overrides(env), **desc._env_overrides(env)}
+    return [
+        (binding_env_var(desc.name, name), from_file[name])
+        for name in BINDING_FIELD_ORDER
+        if name in from_file and name not in from_env
+    ]
+
+
+def render_binding_env(assignments):
+    """``VAR=value`` words, shell-quoted and space-joined (``''`` for none): the prefix a skill
+    puts before a ``python3 scripts/...`` command."""
+    return " ".join(f"{var}={shlex.quote(value)}" for var, value in assignments)
+
+
+def launch_vars(desc, stage, workspace=None, env=None):
     """The ``KEY=value`` block a launch directive carries for ``stage`` (design §8.3).
 
     Every typed literal a generic ``rfe-*`` body or a prompt skeleton needs — ids, dirs,
@@ -1966,7 +2627,15 @@ def launch_vars(desc, stage):
     and the parent-key prefix the typed prose names (``PROJECT`` / ``PARENT_KEY_PREFIX``) —
     rendered from the descriptor, so no body hand-writes a typed path (PR-5 plan D13) and no
     typed file of a type family names one member's project. Deterministic: same descriptor,
-    same lines, same order.
+    same lines, same order. The binding-derived exceptions (AISDLC-947): ``PROJECT`` is the
+    effective project — ``desc.binding(env, workspace=workspace)`` (``env`` defaults to the
+    registry's environment), the typed ``RFE_CREATOR_BINDING_<TYPE>_*`` overlay plus the
+    ``workspace`` mapping when one is given (``TypeRegistry.workspace_bindings``, ``{}`` in a
+    headless run) — and ``BINDING_ENV`` the typed assignments that carry the workspace file's
+    overrides to the writers (``binding_env_assignments``; empty without a workspace mapping,
+    so in every headless run, and empty whenever the environment already covers every file
+    field — how the dispatcher renders a state's recorded bindings, since the skills that
+    reach it stop at Step 0 unless the environment covers them).
     Values are single-line; runtime placeholders (``{ID}``, ``{KEY}``) are left for the agent.
     ``stage`` must be one of the type's ``pipeline.stages``.
 
@@ -2006,6 +2675,7 @@ def launch_vars(desc, stage):
     comments = bool(desc.get("companions.comments", False))
     parent_prefixes = desc.condition_prefixes("parent_key")
     tracker = desc.get("identity.tracker", "") or ""
+    effective = desc.binding(env, workspace=workspace)
     report_prefix = desc.get("snapshot.report_prefix", "") or ""
     size = task_extra.get("size") if isinstance(task_extra, dict) else None
 
@@ -2059,16 +2729,18 @@ def launch_vars(desc, stage):
             if parent_prefixes
             else "",
         ),
-        # The tracker project the type writes to (the DESCRIPTOR value, like KEY_PREFIX: never the
-        # binding overlay) and the parent-key family its dimension conditions read — what the
-        # typed prose names instead of a project literal, so a type family's files serve every
-        # member (AISDLC-851).
+        # The tracker project the type writes to — the EFFECTIVE value the writers act on
+        # (AISDLC-947: the RFE_CREATOR_BINDING_<TYPE>_* overlay and, when given, the workspace
+        # file's bindings:; the descriptor's with nothing overridden) — and the parent-key family
+        # its dimension conditions read: what the typed prose names instead of a project
+        # literal, so a type family's files serve every member (AISDLC-851).
+        ("PROJECT", str(effective.get(_TRACKER_PROJECT_KEY.get(tracker, "project")) or "")),
+        # The typed variables that carry the workspace file's overrides to the writers (which
+        # read RFE_CREATOR_BINDING_<TYPE>_* only): empty unless an interactive run handed in a
+        # workspace mapping that overrides a field the environment does not.
         (
-            "PROJECT",
-            str(
-                desc.get(f"identity.{tracker}.{_TRACKER_PROJECT_KEY.get(tracker, 'project')}", "")
-                or ""
-            ),
+            "BINDING_ENV",
+            render_binding_env(binding_env_assignments(desc, env, workspace=workspace)),
         ),
         ("PARENT_KEY_PREFIX", " or ".join(parent_prefixes)),
         ("STATE_PREFIX", pipe.get("state_prefix", "") or ""),
@@ -2177,43 +2849,153 @@ def render_launch_vars(pairs):
 # -- the shared --type hand-parser (design §5 rung 1) ---------------------------------------
 
 
-def parse_type_arg(registry, argv, default=LEGACY_DEFAULT_TYPE, flag="--type"):
-    """Pop ``<flag> <name>`` out of ``argv`` and validate the name against ``registry``.
+def parse_type_arg(
+    registry, argv, default=LEGACY_DEFAULT_TYPE, flag="--type", project_flag="--project"
+):
+    """Pop ``<flag> <name>`` and ``<project_flag> <KEY>`` out of ``argv`` and resolve the type.
 
     The one hand-parser behind the pipeline gates that take ``--type`` without argparse
     (``check_revised.py``, ``check_right_sized.py``, ``check_autofix_complete.py``), so their
-    error text cannot drift. Returns ``(type_name, remaining_argv)``: only the first ``flag``
-    occurrence is consumed, wherever it sits in ``argv`` (``argv`` itself is not mutated), and
-    ``default`` (``rfe``, design §5 rung 5) is the type when the flag is absent. Raises
-    ``ResolveError`` with ``exit_code`` 2 — the usage-error code; the message is ready for an
-    ``ERROR:`` prefix and ends with the registered type list — when the flag is the last
-    token, when the name is not registered, or when the flag is absent and ``default`` is
-    not registered.
+    error text cannot drift. Returns ``(type_name, remaining_argv)``: the first ``flag``
+    occurrence (as before) and EVERY ``project_flag`` occurrence are consumed, wherever they
+    sit in ``argv`` and in either spelling (``--type x`` or ``--type=x``; ``argv`` itself is not
+    mutated) — repeated project flags must agree (equal keys collapse, different keys are a
+    usage error), so no key can slip through to a gate's positional ids — and ``default``
+    (``rfe``, design §5 rung 5) is the type when both are absent. A single-member family's
+    name answers through its sole member (design §3.2.2). ``project_flag`` (AISDLC-853) applies
+    ``resolve``'s ``--project`` rules at the gates: with a family of two or more members it
+    picks the ONE member bound to the key (several members sharing it under an override is the
+    ambiguity ``resolve`` reports, a usage error here: the gates take explicit arguments only);
+    with a concrete type it must be that type's project; alone, the one type bound to the key.
+    The bindings table is read ONLY when the project flag is given, so a malformed
+    ``RFE_CREATOR_BINDING_*`` value keeps today's verdict without it. Raises ``ResolveError``
+    with ``exit_code`` 2 — the usage-error code; the message is ready for an ``ERROR:`` prefix
+    — when a flag is the last token, when the name is not registered, when a family with two
+    or more members has no project flag beside it, when the key is not key-shaped, is given
+    twice with different values, names no (matching) type or several members, when the flag
+    is absent and ``default`` is not registered, or when the bindings table cannot be read (its
+    ``RegistryError`` is rewrapped: the gates catch ``ResolveError`` only).
     """
     argv = list(argv)
     registered = ", ".join(registry.names()) or "(none)"
-    if flag in argv:
-        idx = argv.index(flag)
-        if idx + 1 >= len(argv):
-            raise ResolveError(f"{flag} requires a value; registered types: {registered}", 2)
-        name = argv[idx + 1]
-        del argv[idx : idx + 2]
-        # A single-member family's name answers through its sole member (design §3.2.2).
-        try:
-            return registry.canonical(name), argv
-        except KeyError as exc:
-            if name in registry.families():
-                raise ResolveError(exc.args[0], 2) from None
+
+    def pop(name):
+        """The value of the first ``name <v>`` / ``name=<v>``, removed from ``argv``; None when
+        absent."""
+        for i, tok in enumerate(argv):
+            if tok == name:
+                if i + 1 >= len(argv):
+                    raise ResolveError(
+                        f"{name} requires a value; registered types: {registered}", 2
+                    )
+                value = argv[i + 1]
+                del argv[i : i + 2]
+                return value
+            if tok.startswith(name + "="):
+                value = tok[len(name) + 1 :]
+                del argv[i]
+                return value
+        return None
+
+    def pop_all(name):
+        """Every ``name <v>`` / ``name=<v>`` removed from ``argv``, values in order; ``[]`` when
+        absent."""
+        values = []
+        while (value := pop(name)) is not None:
+            values.append(value)
+        return values
+
+    name, keys = pop(flag), pop_all(project_flag)
+    for key in keys:
+        if not _PROJECT_KEY_RE.match(key):
             raise ResolveError(
-                f"unknown {flag} {name!r}; registered types: {registered}", 2
-            ) from None
-    if default not in registry:
+                f"{project_flag} {key!r} is not a Jira project key (expected "
+                f"{_PROJECT_KEY_RE.pattern})",
+                2,
+            )
+    distinct = list(dict.fromkeys(keys))
+    if len(distinct) > 1:
         raise ResolveError(
-            f"no {flag} given and the default type {default!r} is not registered; registered "
-            f"types: {registered}",
+            f"{project_flag} given more than once with different keys ({', '.join(distinct)}); "
+            f"pass one",
             2,
         )
-    return default, argv
+    project = distinct[0] if distinct else None
+    owners, project_text = [], {}
+    if project is not None:  # the ONLY binding read: no project flag, no override read
+        try:
+            bindings = registry.bindings(registry.env)
+        except RegistryError as exc:
+            raise ResolveError(exc.args[0] if exc.args else str(exc), 2) from None
+        project_text = {
+            n: str(b.get(_TRACKER_PROJECT_KEY.get(b.get("tracker"), "project")) or "")
+            for n, b in bindings.items()
+        }
+        owners = [n for n in registry.names() if project_text[n] == project]
+
+    def projects(names):
+        return ", ".join(f"{n}: {project_text[n]}" for n in names)
+
+    if name is None:
+        if project is not None:  # D1(c) at the gates
+            if len(owners) == 1:
+                return owners[0], argv
+            if not owners:
+                raise ResolveError(
+                    f"{project_flag} {project} names no registered type's project "
+                    f"({projects(registry.names())})",
+                    2,
+                )
+            raise ResolveError(
+                f"{project_flag} {project} is shared by {', '.join(owners)}; pass {flag}", 2
+            )
+        if default not in registry:
+            raise ResolveError(
+                f"no {flag} given and the default type {default!r} is not registered; registered "
+                f"types: {registered}",
+                2,
+            )
+        return default, argv
+    if name in registry.families() and len(registry.members(name)) >= 2:
+        members = registry.members(name)
+        if project is None:
+            raise ResolveError(
+                f"{name!r} is a type family with {len(members)} members: {', '.join(members)}; "
+                f"name one of them or add {project_flag} <KEY>",
+                2,
+            )
+        hit = [n for n in members if n in owners]
+        if not hit:
+            raise ResolveError(
+                f"{project_flag} {project} names no member of type family {name!r} "
+                f"({projects(members)})",
+                2,
+            )
+        if len(hit) > 1:  # the ambiguity resolve() reports for the same inputs, never hit[0]
+            raise ResolveError(
+                f"{project_flag} {project} is shared by {', '.join(hit)}; pass {flag} <member>",
+                2,
+            )
+        return hit[0], argv
+    try:
+        concrete = registry.canonical(name)
+    except KeyError as exc:
+        if name in registry.families():
+            raise ResolveError(exc.args[0], 2) from None
+        raise ResolveError(f"unknown {flag} {name!r}; registered types: {registered}", 2) from None
+    if project is not None and not owners:  # D1(a): an unbound key, never an empty owner list
+        raise ResolveError(
+            f"{project_flag} {project} names no registered type's project "
+            f"({projects(registry.names())})",
+            2,
+        )
+    if project is not None and concrete not in owners:  # D1(a): the conflict grammar
+        raise ResolveError(
+            f"conflicting type signals: {flag} {concrete} vs {project_flag} {project} -> "
+            f"{'/'.join(owners)}; a run is single-typed — split the input by type",
+            2,
+        )
+    return concrete, argv
 
 
 def type_arg(registry):
@@ -2307,7 +3089,13 @@ def _cmd_get(reg, args):
 
 def _cmd_launch_vars(reg, args):
     desc = _resolve_cli_type(reg, args.type)
-    pairs = launch_vars(desc, args.stage)
+    # The workspace file feeds PROJECT / BINDING_ENV in an interactive run only; a headless run
+    # does not read it here at all (the resolve line of the same Step 0 already printed the one
+    # "ignoring" line, and BINDING_ENV must stay empty so every command keeps its literal text).
+    workspace = {}
+    if not is_headless(reg.env, reg.headless or getattr(args, "headless", False)):
+        workspace = reg.workspace_bindings()
+    pairs = launch_vars(desc, args.stage, workspace=workspace)
     if args.json:
         _emit(dict(pairs), True)
     else:
@@ -2328,25 +3116,58 @@ def classification_digest(reg):
     """Design §6 stage 1 (AISDLC-190): one entry per registered type that lists the ``create``
     stage and declares a ``classification`` block, in registry order — what the generic create
     body reads an interactive idea against. A type without the block, or without the stage, is
-    left out (gate 1 refuses the former once any type declares the block)."""
+    left out (gate 1 refuses the former once any type declares the block).
+
+    Beside the merged block a row carries what tells the members of a type family apart
+    (AISDLC-853): ``family`` (the family name; ``None`` for a standalone type), ``project`` (the
+    tracker discriminator, as the ``PROJECT`` launch var renders it), ``own_signals`` (the
+    member's OWN ``classification.signals`` from the file it declares — the domain signals,
+    next to the family's shape signals in ``signals``; equal to ``signals`` for a standalone
+    type) and ``label`` (the member question's option: the member's own ``display.entity``
+    when its file declares one, else ``<entity> (<project>)`` for a member of a family with two
+    or more members, else the entity)."""
     rows = []
     for desc in reg:
         block = desc.get("classification", None)
         stages = desc.get("pipeline.stages", None)
         if not isinstance(block, dict) or not isinstance(stages, list) or "create" not in stages:
             continue
+        family = desc.extends
+        signals = list(block.get("signals") or [])
+        entity = desc.get("display.entity", desc.name)
+        tracker = desc.get("identity.tracker", "") or ""
+        project = str(
+            desc.get(f"identity.{tracker}.{_TRACKER_PROJECT_KEY.get(tracker, 'project')}", "") or ""
+        )
+        if family is None:
+            own_signals, label = list(signals), entity
+        else:
+            own = desc.own if isinstance(desc.own, dict) else {}
+            own_block = own.get("classification")
+            own_signals = list(
+                (own_block.get("signals") if isinstance(own_block, dict) else None) or []
+            )
+            own_display = own.get("display")
+            labelled = isinstance(own_display, dict) and bool(own_display.get("entity"))
+            # The registry's member list, create stage or not: the set ``digest_label``
+            # counts and the renderer's ``Family:`` roster names.
+            sole = len(reg.members(family)) == 1
+            label = entity if (sole or labelled) else f"{entity} ({project})"
         rows.append(
             {
                 # The sole member of a family renders under the FAMILY's name: the digest is
                 # the create step's and the review agent's vocabulary (`consider /rfe-create
                 # --type <family>`) and the alias resolves it. With two or more members each
-                # renders under its own name — the family name would not resolve (the
-                # second-member story decides the digest's shape).
+                # renders under its own name and the keys below tell them apart.
                 "type": digest_label(reg, desc),
-                "entity": desc.get("display.entity", desc.name),
+                "entity": entity,
+                "label": label,
+                "family": family,
+                "project": project,
                 "summary": block.get("summary", ""),
                 "driver": block.get("driver", ""),
-                "signals": list(block.get("signals") or []),
+                "signals": signals,
+                "own_signals": own_signals,
                 "counter_signals": list(block.get("counter_signals") or []),
                 "examples": list(block.get("examples") or []),
             }
@@ -2354,23 +3175,48 @@ def classification_digest(reg):
     return rows
 
 
-def render_classification_digest(rows):
-    """The text form of ``classification_digest``: a TYPES line, then one section per type."""
+def render_classification_digest(rows, reg=None):
+    """The text form of ``classification_digest``: a TYPES line, then one section per type. A
+    member of a family with two or more members (its row renders under its own name, not the
+    family's) adds the ``Label:``, ``Family:``, ``Project:`` and ``Member signals:`` lines; a
+    standalone type and a family's sole member render as they always did.
+
+    ``Family:`` names the registry's members (``reg.members``, the set the row's label was
+    counted over), so a member without the create stage — no row of its own — is still named:
+    the roster is context, and the create body's member question offers the listed types (the
+    ``##`` blocks) only, never a roster-only name; a caller without a registry gets the members
+    that have a row. ``Member signals:`` is left out for a member whose own file declares no
+    signals (its JSON row keeps ``own_signals: []``): the review on #317."""
     if not rows:
         return "TYPES: none (no registered create-stage type declares a classification block)\n"
     out = ["TYPES: " + ", ".join(r["type"] for r in rows), ""]
     for r in rows:
+        grouped = r.get("family") is not None and r["type"] != r["family"]
         out.append(f"## {r['type']} ({r['entity']})")
+        if grouped:
+            out.append(f"Label: {r['label']}")
         out.append(f"Summary: {r['summary']}")
         if r["driver"]:
             out.append(f"Driver: {r['driver']}")
+        if grouped:
+            if reg is not None:
+                members = reg.members(r["family"])
+            else:
+                members = [x["type"] for x in rows if x.get("family") == r["family"]]
+            out.append(f"Family: {r['family']} (members {', '.join(members)})")
+            out.append(f"Project: {r['project']}")
         out.append("Signals: " + "; ".join(r["signals"]))
+        if grouped and r["own_signals"]:
+            out.append("Member signals: " + "; ".join(r["own_signals"]))
         if r["counter_signals"]:
             out.append("Counter-signals: " + "; ".join(r["counter_signals"]))
         out.append("Examples:")
         out.extend(f"- {e}" for e in r["examples"])
         out.append("")
     return "\n".join(out)
+
+
+OTHERS_EMPTY_LINE = "TYPES: none (no other create-stage type is installed)"
 
 
 HEADLESS_CLASSIFICATION_LINE = (
@@ -2382,18 +3228,31 @@ def _cmd_classification(reg, args):
     """Headless runs (``--headless``, or the CI markers in the environment) get the HEADLESS
     line and no digest, so the create body cannot classify where it must not ask: the gate is
     in code, not in the model's reading of the environment (review on #282). ``--others
-    <type>`` is stage 2's form (AISDLC-191): the blocks of every create-stage type except
-    ``<type>``, the review agent's context for a misfiled item; it asks nothing, so the
+    <type>`` is stage 2's form (AISDLC-191): the blocks of every create-stage type outside
+    ``<type>``'s family — a type family's siblings are never "other types" (an item of one
+    member filed under another is a project misfile, not a type misfile), so ``<type>`` may
+    be a type or a family name of any member count and the whole family is dropped
+    (AISDLC-853) — the review agent's context for a misfiled item; it asks nothing, so the
     headless gate does not apply to it."""
     others = getattr(args, "others", None)
     if others is not None:
-        mine = reg.get(reg.canonical(others))  # unknown: the registry's own KeyError text, exit 1
-        label = digest_label(reg, mine)  # the row the type renders under (its family's, if sole)
-        rows = [r for r in classification_digest(reg) if r["type"] != label]
+        if others in reg.families() and reg.members(others):
+            drop = {others, *reg.members(others)}
+        else:
+            # unknown (or a memberless family): the registry's own KeyError text, exit 1
+            mine = reg.get(reg.canonical(others))
+            drop = {mine.extends, *reg.members(mine.extends)} if mine.extends else {mine.name}
+        rows = [
+            r
+            for r in classification_digest(reg)
+            if r["type"] not in drop and r["family"] not in drop
+        ]
         if args.json:
             _emit(rows, True)
+        elif not rows:
+            print(OTHERS_EMPTY_LINE)
         else:
-            sys.stdout.write(render_classification_digest(rows))
+            sys.stdout.write(render_classification_digest(rows, reg))
         return 0
     if is_headless(reg.env, getattr(reg, "headless", False) or getattr(args, "headless", False)):
         if args.json:
@@ -2405,7 +3264,7 @@ def _cmd_classification(reg, args):
     if args.json:
         _emit(rows, True)
     else:
-        sys.stdout.write(render_classification_digest(rows))
+        sys.stdout.write(render_classification_digest(rows, reg))
     return 0
 
 
@@ -2455,14 +3314,20 @@ def _cmd_candidates(reg, args):
 
 def _cmd_resolve(reg, args):
     workspace = reg.workspace_bindings(headless=args.headless)
+    default_type, default_origin = reg.workspace_default_type(headless=args.headless)
     result = resolve(
         reg,
         explicit_type=args.type,
+        project=args.project,
+        parent=args.parent,
+        jql=args.jql,
         batch=args.batch,
         artifact=args.artifact,
         ids=args.ids,
         headless=args.headless,
         workspace=workspace,
+        default_type=default_type,
+        default_origin=default_origin,
     )
     if args.json:
         _emit(result.as_dict(), True)
@@ -2535,6 +3400,19 @@ def _build_parser():
     )
     p_vars.add_argument("type")
     p_vars.add_argument("stage", help="one of the type's pipeline.stages")
+    p_vars.add_argument(
+        "--headless",
+        action="store_true",
+        help=f"treat the run as headless (also implied by {'/'.join(HEADLESS_MARKER_VARS)}): "
+        f"the {WORKSPACE_FILENAME} of --workspace-root is not read",
+    )
+    p_vars.add_argument(
+        "--workspace-root",
+        default=None,
+        metavar="DIR",
+        help=f"directory holding {WORKSPACE_FILENAME}: in an interactive run its bindings: give "
+        "PROJECT and BINDING_ENV (default: none; the cwd is never probed)",
+    )
     p_vars.set_defaults(func=_cmd_launch_vars)
 
     p_classification = sub.add_parser(
@@ -2553,7 +3431,8 @@ def _build_parser():
         "--others",
         metavar="TYPE",
         default=None,
-        help="print the blocks of every create-stage type except TYPE: the review agent's "
+        help="print the blocks of every create-stage type outside TYPE's family (a type or a "
+        "type family name; a family's siblings are never other types): the review agent's "
         "context for a misfiled item (design §6 stage 2); asks nothing, so it is not gated "
         "by --headless or the CI markers",
     )
@@ -2577,7 +3456,35 @@ def _build_parser():
         parents=[common],
         help="resolve the work-item type of a run (design §5) and print the TYPE RESOLVED line",
     )
-    p_resolve.add_argument("--type", default=None, help="explicit type (rung 1)")
+    p_resolve.add_argument(
+        "--type",
+        default=None,
+        help="explicit type (rung 1); a type family with several members narrows the "
+        "candidates to its members and the rungs below pick the member",
+    )
+    p_resolve.add_argument(
+        "--project",
+        default=None,
+        metavar="KEY",
+        help="Jira project key (rung --project): with --type <family>, the member bound to "
+        "it (exact); alone, the registered type bound to it; with --type <member>, a "
+        "consistency check",
+    )
+    p_resolve.add_argument(
+        "--parent",
+        action="append",
+        default=[],
+        metavar="KEY",
+        help="parent key of the item to create (rung parent key): the type whose parent-key "
+        "patterns admit it; repeatable",
+    )
+    p_resolve.add_argument(
+        "--jql",
+        default=None,
+        metavar="QUERY",
+        help="the run's JQL (rung jql project): a positive project = X / project in (...) "
+        "clause names the type bound to that project; other clauses are not read",
+    )
     p_resolve.add_argument(
         "--batch",
         default=None,

@@ -35,7 +35,7 @@ descriptor value ("Deployment binding override" below).
 | Which scripts read the registry, delivery history, where the descriptors depart from the design text | [`docs/work-item-types-development.md`](work-item-types-development.md) |
 | Copy-from skeleton | `types/rfe/` (`cp -r types/rfe types/<name>`) |
 | Reference type family | `tests/fixtures/type-families/` (a two-member family that passes gate 1, resolves and renders launch vars; "Type families" in `types/README.md`) |
-| Registry API and CLI | `scripts/type_registry.py` (`list`, `families`, `canonical`, `show`, `get`, `binding`, `candidates`, `resolve`); in code `load()`, `names()`/`choices()`/`get()`, `families()`/`members(family)`/`family(name)`/`canonical(name)`/`try_canonical(name)`, `Descriptor.family` / `.own` / `.extends`, `detect(item_id)`, `candidates(item_id)`, `resolve(registry, ...)`, `assert_registered_binding(desc)`, `is_headless(env, flag)`, `parse_type_arg(registry, argv)`, `type_arg(registry)` (the argparse `--type` converter) |
+| Registry API and CLI | `scripts/type_registry.py` (`list`, `families`, `canonical`, `show`, `get`, `binding`, `candidates`, `resolve`); in code `load()`, `names()`/`choices()`/`get()`, `families()`/`members(family)`/`family(name)`/`canonical(name)`, `Descriptor.family` / `.own` / `.extends`, `detect(item_id)`, `candidates(item_id)`, `resolve(registry, ...)`, `assert_registered_binding(desc)`, `is_headless(env, flag)`, `parse_type_arg(registry, argv)`, `type_arg(registry)` (the argparse `--type` converter) |
 | Validator (gates 1–3) | `scripts/validate_types.py` (`make lint` runs gate 1) |
 | Anti-regression prefix lint and its ratchet baseline | `scripts/lint_prefix_predicates.py`, `tests/data/prefix_predicate_baseline.json` (only ever shrinks) |
 | Recorded gaps (R1): what the v1 vocabulary cannot say | `NOT EXPRESSIBLE AT V1` comments in `tests/fixtures/types/epic/type.yaml`; `not_expressible_at_v1` in `tests/fixtures/types/strategy-inputs.yaml` |
@@ -47,7 +47,7 @@ Follow "Adding a type" in [`types/README.md`](../types/README.md): copy `types/r
 extension points, run `python3 scripts/validate_types.py` (gate 1) and, after
 `bash scripts/bootstrap.sh`, `python3 scripts/validate_types.py --with-deps` (gate 2).
 Keep `pipeline.rubric.repo` and `pipeline.rubric.ref` identical to the shipped descriptors: the
-bootstrap clones that repository once, at that commit, into `.context/assess-rfe`, and gate 1 refuses
+bootstrap fetches that repository at that commit and copies its files into `.context/assess-rfe`, and gate 1 refuses
 a second external rubric repository or a second pin (rule 6) until the bootstrap can keep a checkout
 per repository.
 
@@ -196,8 +196,14 @@ Rules that are easy to trip:
   because it recovers those two facts by the `(project, issue_type)` pair, two registered types
   sharing a pair fail its import with a `RegistryError` naming both. `submit.py` reads
   `state_map.approved` with a `None` default at startup and only `--auto-approve` requires it
-  (a usage error naming the type and the field, before any scan or Jira call). Copying
-  `types/rfe/` keeps them all.
+  (a usage error naming the type and the field, before any scan or Jira call). A type without
+  `approved` is label-only by design: the Initiative family omits it (AISDLC-206), so a passing
+  Initiative is recorded as labels (`rubric_pass`, the feasibility and alignment labels), never
+  transitioned (an `[Initiative Creator]` comment reports removed context or a needs-attention
+  hold, not the pass itself), and the next station keys off the labels.
+  Omit it when the tracker workflow has no status the tool should move a passing item to — a
+  declared status the workflow cannot reach only turns `--auto-approve` into a skipped
+  transition at run time. Copying `types/rfe/` keeps them all.
 - **Frozen strings (R7).** `conventions.labels.rubric_pass`, `conventions.removed_context_preamble`
   and the `{key}-strategy.md` attachment convention are consumed downstream; change them only with
   a migration note.
@@ -208,10 +214,17 @@ The one block written for a reader rather than a script: `summary`, `driver`, `s
 `counter_signals`, `examples` ("Classification block" in [`types/README.md`](../types/README.md)).
 Optional in the schema, required in practice for a type that lists the `create` stage: once any
 registered type declares the block, and `rfe` and the `initiative` family (hence its member
-`initiative-rhaistrat`) do, every create-stage type needs
-one. Within the block `summary`, `signals` (at least one) and `examples` (one to five) are required,
-`driver` and `counter_signals` optional. The generic create body classifies a free-text idea
-against every installed type's block (stage 1, AISDLC-190): it reads
+`initiative-rhaistrat`) do, every create-stage type needs one. A member inherits the family's block,
+appends its own `signals` (the digest lists them under `Member signals:` once the family has two
+members; a member declaring none gets no such line) and may replace `examples`; declare
+`display.entity` on the member you add (the create question's label and the `likely a <entity>`
+sentence), or the digest labels it `<entity> (<project>)` — the shipped member's own spelling,
+`Red Hat AI Initiative`, is an item of the enable checklist in
+[`types/README.md`](../types/README.md). `classification --others <your type>` lists the
+types outside your family only: a sibling filed under your project is a project misfile, not a
+reclassify. Within the block `summary`, `signals` (at least one) and `examples` (one to five) are
+required, `driver` and `counter_signals` optional. The generic create body classifies a free-text
+idea against every installed type's block (stage 1, AISDLC-190): it reads
 `python3 scripts/type_registry.py classification`, the digest of every create-stage type's block,
 so your type takes part in the notice and the question as soon as it is registered; the review
 agent reads `classification --others <your type>` (stage 2, AISDLC-191) and, when your
@@ -255,7 +268,7 @@ that `extends` it, and the registry merges the family under the member before an
    family's (`generate_eval_config.eval_stem`), so the `<family>_quality` threshold lives on the
    family, not on the member — and the poll/state/snapshot prefixes unless the family carries them
    (the reference family leaves them to its members; the shipped Initiative family carries them,
-   inherited by its sole member). The reference member is
+   inherited by its sole shipped member). The reference member is
    `tests/fixtures/type-families/brief-acme/type.yaml`, abridged here to the keys a member must own
    (the file itself adds the prefixes, the eval dataset and experiment, the query default, the
    parent-key patterns and one own signal):
@@ -273,16 +286,72 @@ that `extends` it, and the registry merges the family under the member before an
    snapshot: { prefix: brief-acme-snapshot-, report_prefix: brief-acme-run-, results_subdir: brief-acme }
    ```
 
+   The same shape on the shipped family: `tests/fixtures/type-members/initiative-hooli/type.yaml`
+   is a second member of `initiative`, bound to the fictional HOOLI project and kept in the test
+   tree — a registry root of its own, never under `types/`, loaded beside `types/` (where its
+   family lives) by the tests and by nothing shipped:
+
+   ```bash
+   python3 scripts/type_registry.py --root types --extra-roots tests/fixtures/type-members families
+   # initiative: initiative-hooli initiative-rhaistrat
+   python3 scripts/validate_types.py --extra-roots tests/fixtures/type-members --no-eval-sync
+   # OK: 3 type(s) valid: rfe, initiative-hooli, initiative-rhaistrat; 1 family(ies) checked: initiative
+   python3 scripts/type_registry.py --root types --extra-roots tests/fixtures/type-members resolve --type initiative
+   # exit 3: TYPE AMBIGUOUS: initiative-hooli, initiative-rhaistrat - pass --type
+   python3 scripts/type_registry.py --root types --extra-roots tests/fixtures/type-members resolve --type initiative-hooli
+   # TYPE RESOLVED: initiative-hooli (--type)
+   ```
+
+   Its one file is the whole list of what a second member of a shipped family owns: the HOOLI
+   binding (`identity.jira: { project: HOOLI, key_prefixes: ["HOOLI-"] }`), `INITH-` local ids and
+   the `initiative_hooli_id` field, the three `artifacts/initiative-hooli*` directories,
+   `results_subdir: initiative-hooli`, and the four prefixes the shipped member inherits from the
+   family and a second member must own — `pipeline.{poll_prefix,state_prefix}` and
+   `snapshot.{prefix,report_prefix}`, all `initiative-hooli-…`. Its Outcomes live in its own
+   project, as RHAISTRAT's do, so `conventions.parent_key_patterns` is `['HOOLI-\d+', 'INITH-\d+']`
+   (the write prefix is in the list) and the `alignment` dimension is overridden by name with
+   `condition: { prefix: "HOOLI-" }` and a `skip_stub.reason` naming the project; the launch block
+   renders `PARENT_KEY_PREFIX=HOOLI-` and `DIMENSION_ALIGNMENT_CONDITION=parent_key startswith
+   HOOLI-` from them. It shows every override kind a member uses: `display` (`Hooli Initiative`,
+   the member question's label — the shipped member's stays the derived `Initiative (RHAISTRAT)`),
+   two own `classification.signals` (appended after the family's six; the digest lists them under
+   `Member signals:`), a replaced `counter_signals` list (the family's four restated plus one
+   domain counter-signal — a member list replaces the family's whole, so the shape counter-signals
+   are restated to be kept), a replaced `examples` list (one line), the `alignment` dimension
+   merged by name and a replaced `pipeline.context_sources` list (both sources restated,
+   `--type initiative-hooli` in the rubric bootstrap). Its `eval.config` names
+   `eval-initiative.yaml` as an existence stand-in, so the sync gate is off for it as for every
+   fixture — the same `validate_types.py` run without `--no-eval-sync` reports exactly one
+   finding, `ERROR initiative-hooli: eval config eval-initiative.yaml is out of date …` — whereas
+   a shipped member's config is generated and checked. `tests/conftest.py` seeds the tracker
+   emulator with the HOOLI project (Initiatives and their Outcomes, a workflow without an
+   `Approved` status and the global `Close` a split's parent closure needs), which is what the
+   member's integration tests create, update, split and fetch against. The commands the root
+   answers are in `tests/fixtures/type-members/README.md`; the member's pins are
+   `tests/test_fixture_member.py`.
+
+   A member whose Outcome family is another Jira project must list its own write prefix in
+   `conventions.parent_key_patterns` beside the Outcome prefix and the local one (a `GLOBEX`-bound
+   member with its Outcomes in `GLOBEXOUT` and `INITG-` local ids lists `['GLOBEXOUT-\d+',
+   'GLOBEX-\d+', 'INITG-\d+']`): the task schema's `parent_key` grammar is `^(a|b|c)$` over that
+   list (`artifact_utils.SCHEMAS`) and a split child's `parent_key` is its parent's key in the
+   member's own project, so without the write prefix every child of a Jira-keyed parent fails the
+   `<member>-task` schema and the split cannot submit it; only the alignment `condition.prefix`
+   decides what arms the dimension. A member whose Outcomes live in its own project (RHAISTRAT,
+   HOOLI) satisfies it with one pattern. The brief fixture members list their Outcome and local
+   patterns only — they never submit — and gate 1 has no rule for it.
+
 2. Override by key, not by file. What a member typically overrides: a dimension's `condition.prefix`
    and `skip_stub` (a same-name `pipeline.dimensions` entry merges into the family's and keeps its
    `prompt`, `blocking` and `frontmatter_field`), its own `classification.signals` (appended after
-   the family's) and `examples` (a list: it replaces the family's), one label under
-   `conventions.labels` (a mapping: the rest stay inherited). Everything else is inherited: the
+   the family's), `examples` (a list: it replaces the family's) and `display.entity` (its label in
+   the member question), one label under `conventions.labels` (a mapping: the rest stay
+   inherited). Everything else is inherited: the
    typed files (`types/<family>/...` paths resolve from the family's directory, wherever its root
    lives), the rubric pin, the schema facts, the eval prose (`types/<family>/eval/` serves a member
    with no `eval/` directory of its own) and — when the family declares them — the poll/state
    prefixes and the snapshot prefixes (the reference family does not; the shipped Initiative family
-   does, and its sole member inherits them). A second member gives those their own values: the cross-type
+   does, and its sole shipped member inherits them). A second member gives those their own values: the cross-type
    rules keep the prefixes, `results_subdir` and every `dirs.*` value unique and allow one member
    per project. A file placed under `types/<member>/` is read only when a descriptor key names it.
 
@@ -294,14 +363,24 @@ that `extends` it, and the registry merges the family under the member before an
    render — `TYPE`, `POLL_PREFIX`, `STATE_PREFIX`, the inherited prompt paths) and
    `python3 scripts/generate_eval_config.py --type <member>` (the committed config, rendered from
    the family's fragment when the member has none). Then run the pipeline with `--type <member>`.
-   The family name is accepted everywhere a type name is read while the family has exactly one
+   The family name is accepted everywhere a type name is handed in while the family has exactly one
    member (`canonical()`: every script's `--type`, `resolve`, `validate_types.py --verify --type`,
-   `generate_eval_config.py --type`, a workspace `bindings:` key, `bootstrap.sh --type`, the
-   artifact and report readers; the `get` / `binding` / `launch-vars` CLI adds a stderr note naming
-   the member) and refused when it has two or more (`canonical()`'s text names the members; the
-   tolerant readers answer with the registered list or the expected member); the family itself is
-   never runnable, so `/rfe-review --type <family>` runs the member or fails naming the members. New
-   artifacts and run reports carry the member's name either way.
+   `generate_eval_config.py --type`, a workspace `bindings:` key, `bootstrap.sh --type`,
+   `frontmatter.py --schema-type <family>-<kind>`; the `get` / `binding` / `launch-vars` CLI adds a
+   stderr note naming the member) — never in a stored `type:`, which the readers compare as written
+   (AISDLC-856). With two or more members `resolve` takes it as a scope: the run is narrowed to the
+   members and a `--project <KEY>`, a key in a member's project, a `--parent` or batch `parent_key`
+   in a member's parent-key family, or a `--jql` `project` clause picks the member — nothing
+   deciding is the ambiguous verdict (exit 3); `parse_type_arg` (the three gates) accepts it only
+   beside `--project <KEY>` and otherwise exits 2 naming the members and the flag; every other
+   boundary still needs one concrete type — the `canonical()` paths (`get` / `binding` /
+   `launch-vars`, `--verify --type`) refuse it naming the members, the argparse converter, the eval
+   generator, a workspace `bindings:` key and `bootstrap.sh --type` answer with the registered
+   list; the stored-name readers compare as written, so a stored family name is reported against
+   the expected member. The family itself is never runnable, so
+   `/rfe-review --type <family> <KEY>` runs the member the key names, `/rfe-create --type <family>
+   <idea>` reads the idea against the members and asks once, and a headless run with no deciding
+   signal stops with exit 3. New artifacts and run reports carry the member's name either way.
 
 For a family that lands under `types/`: `scripts/bootstrap.sh` reads the type through the registry
 and, without Python, through the shipped root (`registered_types_from_root`, which a drop-in root
@@ -340,6 +419,11 @@ field.
   - A `classification` finding names the phrase: reword it so each type's signals are its
     own, keep a phrase on one side only, and give every type with a `create` stage a block once
     one type has it.
+- [ ] **Set `org`** — the owning org's identifier (`^[a-z][a-z0-9-]{0,63}$`; `rhai` is Red Hat AI's),
+  on the type or on its family. The telemetry bundler records it as `usage.json` `org`
+  ("Owning org (`org`)" in [`types/README.md`](../types/README.md)).
+  - Fails, under the descriptor lint, with `ERROR <type>: org is required on concrete type
+    '<type>': ...` when neither the type nor its family declares it.
 - [ ] **No new literal key-prefix predicates** — `python3 scripts/lint_prefix_predicates.py`.
   - Passes with `OK: <n> file(s) scanned, <k> grandfathered occurrence(s) in <f> file(s) within
     baseline (prefixes: ...)`; the prefix list includes your type's prefixes as soon as it is
@@ -393,6 +477,23 @@ may hold a member whose family lives under `types/` (one level of `extends`, acr
 direction only); a `types/` member may not depend on a drop-in family, and a family with its members
 in one drop-in root loads as a unit.
 
+Two fixture roots are the reference shapes. `tests/fixtures/type-families/` is a family with its
+members in one root (`brief` with `brief-acme` and `brief-globex`), loadable alone (`python3
+scripts/type_registry.py --root tests/fixtures/type-families list`) or beside `types/`;
+`tests/fixtures/type-members/` is a member of the shipped `initiative` family (`initiative-hooli`),
+loadable only beside `types/` (`--root types --extra-roots tests/fixtures/type-members`, "Adding a
+member of a family" above) — alone, `--root tests/fixtures/type-members list` is `ERROR:
+…/initiative-hooli/type.yaml: 'extends: initiative' names no registered type family (families:
+(none))`. Each root's README lists the commands to run against it. Run them from the checkout
+root: a missing root is an error (`ERROR: type root not found: <path>`), and in a headless run the
+allowlist is mandatory — `CI=true RFE_CREATOR_EXTRA_TYPES=$PWD/tests/fixtures/type-members python3
+scripts/type_registry.py list` prints the two shipped names after one stderr line (`type_registry:
+headless/CI run — ignoring RFE_CREATOR_EXTRA_TYPES root(s) not in RFE_CREATOR_EXTRA_TYPES_ALLOWLIST:
+…`) and three once `RFE_CREATOR_EXTRA_TYPES_ALLOWLIST=$PWD/tests/fixtures/type-members` is set
+beside it; `--extra-roots` is never gated. The test suite strips both variables
+(`tests/conftest.py`), so a root exported to play with the two-member ladder never reaches an
+unrelated test module.
+
 ## Deployment binding override
 
 `identity.<tracker>` is the default binding; three sources overlay it, highest precedence first:
@@ -401,7 +502,7 @@ or CI run honours), the bare `JIRA_PROJECT` / `JIRA_ISSUE_TYPE` shorthand (appli
 the resolved type only — a `resolve`-CLI verdict: every writer refuses a shorthand-sourced binding
 with one `Error:` line, because the artifact layer does not read it), and the `bindings:` block of a
 workspace `rfe-creator.yaml` (read only from an explicit `--workspace-root`, honoured in interactive
-runs of the `resolve` CLI only, never by a writer). `python3
+runs of the `resolve` and `launch-vars` CLI only, never by a writer). `python3
 scripts/type_registry.py binding <type>` shows the effective value (env and descriptor; the
 shorthand and the workspace file are resolve-time sources; `overrides` and a re-rendered
 `local_id_pattern` are printed only when something is overridden, so the zero-override output is
@@ -411,6 +512,50 @@ does not start with `^` + the descriptor prefix. The full rule set, including th
 for headless and CI runs and the ownership check before a tracker write, is in
 [`types/README.md`](../types/README.md) "Deployment binding override" and "Effective binding in
 the writers".
+
+### The workspace file (the user path)
+
+A user who works on one project puts one file next to `artifacts/` in the working directory and
+runs every skill — `/rfe-create`, `/rfe-review`, `/rfe-submit` and the rest — without `--type` or
+`--project`:
+
+```yaml
+# rfe-creator.yaml
+default_type: initiative            # or a member name, once a family has a second member
+bindings:
+  rfe:
+    jira: { project: KONFLUX, issue_type: Feature Request }
+```
+
+Each generic skill's Step 0 passes `--workspace-root .` to `resolve` and to `launch-vars`. In an
+interactive run `default_type` is the `workspace default` rung — below every explicit signal,
+above the legacy `rfe` default — and the first line names it (`TYPE RESOLVED:
+initiative-rhaistrat (workspace default)`); an explicit `--type`, id, `--project`, `--parent` or
+JQL project wins without an error, a family name scopes the run exactly as `--type <family>`
+does, and a name no type is registered under is one `ERROR:` line before anything is written.
+`bindings` reach the writers through the launch block: `PROJECT=` renders the effective project and
+`BINDING_ENV=` the typed assignments (`RFE_CREATOR_BINDING_RFE_PROJECT=KONFLUX
+RFE_CREATOR_BINDING_RFE_ISSUE_TYPE='Feature Request'`), which an interactive skill writes before
+every `python3 scripts/` command after Step 0, so `submit.py` creates under `KONFLUX`. Exporting the
+same variables in your shell empties `BINDING_ENV`, keeps every command text literal (the allow
+rules match it) and reaches the agents a skill launches. The non-interactive `rfe-auto-fix`, and
+`rfe-speedrun`, which invokes it, never prefix a command: a non-empty `BINDING_ENV` stops them at
+Step 0 and names the assignments to export; the dispatcher's own launch blocks then render against
+an environment that covers the file, so their `BINDING_ENV` is empty.
+
+Headless and CI runs ignore the file, with one stderr line (`type_registry: headless/CI run —
+ignoring the workspace bindings file …`), and honour only the environment twins:
+`RFE_CREATOR_DEFAULT_TYPE` for the default type (read by the `resolve` CLI of Step 0; an entry
+script run without `--type` keeps the legacy default) and the `RFE_CREATOR_BINDING_<TYPE>_*`
+variables below for the project. Re-binding a
+member of a type family to another project through `bindings:` is the wrong tool for a second
+project of that family: add a member descriptor ("Adding a member of a family") and name it
+in `default_type`.
+
+```bash
+python3 scripts/type_registry.py resolve --workspace-root .                 # TYPE RESOLVED: initiative-rhaistrat (workspace default)
+python3 scripts/type_registry.py launch-vars rfe submit --workspace-root .  # PROJECT=KONFLUX, BINDING_ENV=RFE_CREATOR_BINDING_RFE_PROJECT=KONFLUX ...
+```
 
 ### Pointing a type at another project (how-to)
 
@@ -474,17 +619,24 @@ resolve clause) and the dry-run plan of a stock deployment, byte for byte.
 
 ## Resolution
 
-`python3 scripts/type_registry.py resolve [--type T] [--batch FILE] [--artifact PATH] [--headless]
-[--workspace-root DIR] [--json] [ID ...]` decides the type of a run and prints
-`TYPE RESOLVED: <type> (<rung>[; binding override project=...])`. Rungs: `--type` > batch mapping
-`type:` > deterministic signals (artifact frontmatter `type:`, the artifact's directory, id grammar
-through `candidates()` over effective bindings, with the Jira key grammar as a provisional last
-rung) > the legacy `rfe` default. An unknown type, a `--type` disagreeing with the batch `type:`
-(D1), a per-item `type` key (D2) and conflicting deterministic signals exit 1 with an `ERROR:`
-line; an ambiguous run exits 3 (`TYPE AMBIGUOUS: rfe, initiative-rhaistrat - pass --type` interactively, an
-`ERROR:` line when headless). A batch file is either the legacy bare list (the type is `--type`, else
-`rfe`) or `{type: <t>, items: [...]}`; `validate_batch_input.py` and `next_rfe_id.py --from-batch`
-accept both through `type_registry.read_batch` — read once, then `resolve(..., batch_items=,
+`python3 scripts/type_registry.py resolve [--type T] [--project KEY] [--parent KEY ...] [--jql QUERY]
+[--batch FILE] [--artifact PATH] [--headless] [--workspace-root DIR] [--json] [ID ...]` decides the
+type of a run and prints `TYPE RESOLVED: <type> (<rung>[; binding override project=...])`. Rungs:
+`--type` (a family with two or more members narrows the run to its members) > `--project` > batch
+mapping `type:` (and its optional `project:`) > deterministic signals (artifact frontmatter `type:`,
+the artifact's directory, id grammar through `candidates()` over effective bindings — with the Jira
+key grammar as a provisional last rung — the parent key against `parent_key_pattern_effective`, the
+JQL's positive `project` clause) > the workspace default (`RFE_CREATOR_DEFAULT_TYPE`, else — in an
+interactive run — the `default_type:` of the `--workspace-root` `rfe-creator.yaml`; "The workspace
+file" above) > the legacy `rfe` default. An unknown type, a `--type` disagreeing
+with the batch `type:` (D1), a per-item `type` key (D2) and conflicting deterministic signals exit 1
+with an `ERROR:` line; an ambiguous run exits 3 (`TYPE AMBIGUOUS: rfe, initiative-rhaistrat - pass
+--type` interactively, an `ERROR:` line when headless; a type family named by `--type` whose member
+nothing decided takes the same exit, its headless line naming `--type <member> or --project <KEY>`).
+A batch file is either the legacy bare list (the type is `--type`, else `rfe`) or
+`{type: <t>, items: [...]}` with an optional `project: <KEY>`; `validate_batch_input.py` and
+`next_rfe_id.py --from-batch` accept both through `type_registry.read_batch` — read once as
+`(type, project, items)`, then `resolve(..., batch_items=,
 items_are_ids=False, binding=False)`: string items are entries, not ids, and the binding is not
 evaluated — and print the resolve line on stderr only for a non-default rung (`types/README.md`
 "Batch input forms"). Headless is `is_headless(env, flag)`: `RFE_CREATOR_HEADLESS` (the

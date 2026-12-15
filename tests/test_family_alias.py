@@ -3,19 +3,21 @@
 
 A type family with exactly one member answers to the family's name at every boundary a type
 NAME crosses. ``TypeRegistry.canonical()`` is the one seam and every adapter goes through it:
-the argparse converter ``type_arg`` beside ``choices=``, ``parse_type_arg``, the three
-``resolve`` rungs, the workspace ``bindings:`` keys, the classification digest,
-``validate_all(only=)``, ``generate_eval_config``, the artifact and state readers
-(``try_canonical``: frontmatter, artifact_utils, bootstrap_snapshot, pipeline_state,
-clone_results_repo, submit's revise-pass reader, verify_phase's D8 compare),
-``scripts/bootstrap.sh`` and the ``canonical`` CLI; ``TestWriters`` runs the scripts the
-autofixer launches by argv end to end. The shipped tree is
+the argparse converter ``type_arg`` beside ``choices=``, ``parse_type_arg``, the ``resolve``
+rungs 1 and 2, the workspace ``bindings:`` keys, the classification digest,
+``validate_all(only=)``, ``generate_eval_config``, clone_results_repo's ``DATA_REPO_TYPES``,
+``scripts/bootstrap.sh`` and the ``canonical`` CLI. The artifact and state readers compare a
+stored name as written (AISDLC-856): frontmatter, artifact_utils, bootstrap_snapshot,
+pipeline_state, submit's revise-pass reader, verify_phase's D8 compare and ``resolve``'s
+frontmatter rung refuse, report or route a stored family name like any other foreign name.
+``TestWriters`` runs the scripts the autofixer launches by argv end to end. The shipped tree is
 alias-free apart from ``initiative`` (one member, ``initiative-rhaistrat``), so the alias is
 exercised on the reference
 family (tests/fixtures/type-families) with ``brief-globex`` removed: ``brief`` then names
 ``brief-acme``. The two-member fixture pins that a family with several members is still
-refused with ``canonical()``'s own text, and the derived tables are pinned to the shipped
-registry.
+refused with ``canonical()``'s own text by every boundary that needs one concrete type —
+``resolve`` and ``parse_type_arg`` take it as a SCOPE since AISDLC-853 (the member ladder,
+tests/test_family_resolution.py) — and the derived tables are pinned to the shipped registry.
 
 Module-level registries are built from ``types/`` at import, so the Python readers are tested
 the way their own test modules do it: the module's ``_TYPES`` (and the table projected from
@@ -85,7 +87,18 @@ FAMILY_VERIFY_TEXT = (
 SKIP_LINE = "RFE_SKIP_BOOTSTRAP set - skipping dependency bootstrapping step\n"
 FAST_POLL_STAGES = ("review", "split", "speedrun")
 FAMILY_TASK = "---\ntype: brief\n---\n\nBody.\n"
+MEMBER_TASK = "---\ntype: brief-acme\n---\n\nBody.\n"
 WORKSPACE_FAMILY = "bindings:\n  brief:\n    jira:\n      project: KONFLUX\n"
+# The second member of the shipped Initiative family (AISDLC-853/854): the one root on which
+# the SHIPPED member renders as one of two. The committed fixture
+# tests/fixtures/type-members/initiative-hooli (gate-1-validated in tests/test_fixture_member.py)
+# is COPIED into a tmp single root per module: two variants below mutate its YAML text, and the
+# fixture root is never written to.
+MEMBERS_ROOT = REPO_ROOT / "tests/fixtures/type-members"
+SECOND_INITIATIVE = "initiative-hooli"
+SECOND_INITIATIVE_YAML = (MEMBERS_ROOT / SECOND_INITIATIVE / "type.yaml").read_text(
+    encoding="utf-8"
+)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────────
@@ -117,8 +130,9 @@ def _write_text(path, text):
     return path
 
 
-def _task_file(root, text=FAMILY_TASK, stem="BRA-1"):
-    """A task artifact under the member's tasks dir, declaring the FAMILY's name by default."""
+def _task_file(root, text=MEMBER_TASK, stem="BRA-1"):
+    """A task artifact under the member's tasks dir, declaring the MEMBER's name by default
+    (``FAMILY_TASK`` where the refusal of a stored family name is the point, AISDLC-856)."""
     return _write_text(root / "artifacts" / f"{MEMBER}-tasks" / f"{stem}.md", text)
 
 
@@ -239,6 +253,25 @@ def member(single_reg):
     return single_reg.get(MEMBER)
 
 
+def _two_initiative_root(dest, member_yaml=SECOND_INITIATIVE_YAML):
+    """``dest``: the shipped types plus ``initiative-hooli`` written from ``member_yaml`` — by
+    default the committed fixture's text (tests/fixtures/type-members), so a variant mutates a
+    copy and never the fixture root."""
+    dest.mkdir(parents=True)
+    for name in ("_schema", "rfe", SHIPPED_FAMILY, SHIPPED_MEMBER):
+        shutil.copytree(TYPES_ROOT / name, dest / name)
+    _write_text(dest / SECOND_INITIATIVE / "type.yaml", member_yaml)
+    return dest
+
+
+@pytest.fixture(scope="module")
+def two_initiative_root(tmp_path_factory):
+    """The shipped types plus ``initiative-hooli``, the committed second member of the
+    ``initiative`` family (tests/fixtures/type-members), in one tmp root: ``rfe``,
+    ``initiative-hooli``, ``initiative-rhaistrat``. Never mutated."""
+    return _two_initiative_root(tmp_path_factory.mktemp("two-initiative") / "types")
+
+
 # ── type_arg: the argparse converter beside choices= ────────────────────────────
 
 
@@ -299,10 +332,12 @@ class TestParseTypeArg:
         )
         assert type_registry.parse_type_arg(single_reg, ["--type", MEMBER]) == (MEMBER, [])
 
-    def test_a_two_member_family_is_canonicals_text_with_exit_2(self, two_reg):
+    def test_a_two_member_family_alone_is_a_usage_error_naming_the_project_escape(self, two_reg):
+        # AISDLC-853: the gates take explicit arguments only, so a bare family stays exit 2; the
+        # hint now names the `--project <KEY>` escape (the ladder: tests/test_family_resolution).
         with pytest.raises(ResolveError) as exc:
             type_registry.parse_type_arg(two_reg, ["--type", FAMILY])
-        assert exc.value.args[0] == TWO_MEMBER_TEXT
+        assert exc.value.args[0] == TWO_MEMBER_TEXT + " or add --project <KEY>"
         assert exc.value.exit_code == 2
 
     def test_an_unknown_name_keeps_the_registered_list_text(self, single_reg):
@@ -385,25 +420,41 @@ class TestResolve:
             "ERROR: unknown type 'brief-globex' (--type); registered types: brief-acme\n"
         )
 
-    def test_rung_2_a_two_member_family_in_a_batch_is_refused(self, tmp_path):
+    def test_rung_2_a_family_batch_under_a_member_type_agrees_and_its_ids_are_checked(
+        self, tmp_path
+    ):
+        # AISDLC-853 (D1 relaxed): `--type brief-globex` names a member of the file's `type:
+        # brief`, so the two agree and the member is chosen; the ACME id then conflicts with it.
         batch = _write_text(tmp_path / "batch.yaml", "type: brief\nitems:\n  - ACME-1\n")
         result = _registry("resolve", "--batch", str(batch), "--type", OTHER)
         assert (result.returncode, result.stdout) == (1, "")
-        assert result.stderr == f"ERROR: {TWO_MEMBER_TEXT}\n"
+        assert result.stderr == (
+            "ERROR: conflicting type signals: --type brief-globex vs ACME-1 -> brief-acme; a run "
+            "is single-typed — split the input by type\n"
+        )
 
-    def test_rung_3_frontmatter_family_type_resolves_the_member(self, single_root, tmp_path):
-        path = _task_file(tmp_path)
+    def test_rung_3_frontmatter_family_type_is_refused(self, single_root, tmp_path):
+        # D5 (AISDLC-856): a stored type name is compared as written — the family's name in an
+        # artifact's frontmatter is the unknown-type refusal, whatever the member count.
+        path = _task_file(tmp_path, FAMILY_TASK)
         result = _registry("resolve", "--artifact", str(path), root=single_root)
+        assert (result.returncode, result.stdout) == (1, "")
+        assert result.stderr == (
+            f"ERROR: unknown type 'brief' ({path} frontmatter type:); registered types: "
+            "brief-acme\n"
+        )
+        member = _task_file(tmp_path, stem="BRA-2")
+        result = _registry("resolve", "--artifact", str(member), root=single_root)
         assert (result.returncode, result.stdout, result.stderr) == (
             0,
             "TYPE RESOLVED: brief-acme (frontmatter type)\n",
             "",
         )
 
-    def test_rung_3_label_keeps_the_files_spelling(self, single_root, tmp_path):
-        """The conflict label names the file's own ``type: brief``; the candidate behind the
-        arrow is the concrete type the alias resolved."""
-        path = _task_file(tmp_path)
+    def test_rung_3_family_type_under_a_chosen_type_is_refused(self, single_root, tmp_path):
+        """The refusal names the file's own ``type: brief``; the rung raises before any conflict
+        with ``--type`` is aggregated (AISDLC-856)."""
+        path = _task_file(tmp_path, FAMILY_TASK)
         result = _registry(
             "resolve",
             "--type",
@@ -415,14 +466,19 @@ class TestResolve:
         )
         assert (result.returncode, result.stdout) == (1, "")
         assert result.stderr == (
-            f"ERROR: conflicting type signals: --type rfe vs {path} (type: brief) -> brief-acme; "
-            "a run is single-typed — split the input by type\n"
+            f"ERROR: unknown type 'brief' ({path} frontmatter type:); registered types: rfe, "
+            "brief-acme, initiative-rhaistrat\n"
         )
 
-    def test_rung_1_two_member_family_is_refused(self):
+    def test_rung_1_two_member_family_is_a_scope_ambiguous_until_a_member_is_picked(self):
+        # AISDLC-853: the family narrows the run to its members; with nothing that picks one the
+        # verdict is the ambiguous one ids already get (exit 3), never canonical()'s refusal.
         result = _registry("resolve", "--type", FAMILY)
-        assert (result.returncode, result.stdout) == (1, "")
-        assert result.stderr == f"ERROR: {TWO_MEMBER_TEXT}\n"
+        assert (result.returncode, result.stdout, result.stderr) == (
+            3,
+            "TYPE AMBIGUOUS: brief-acme, brief-globex - pass --type\n",
+            "",
+        )
 
 
 # ── workspace bindings: a family key binds its member ───────────────────────────
@@ -480,15 +536,89 @@ class TestWorkspaceBindings:
 
 
 class TestClassification:
+    MEMBER_LINES = ("Label: ", "Family: ", "Project: ", "Member signals: ")
+
     def test_two_member_rows_render_under_their_own_names(self, two_reg):
-        # The family name would not resolve for a two-member family: each member renders under
-        # its own name there; the sole member of a family renders under the family's (below).
+        # A family with two members: each member renders under its own name and its row
+        # carries what tells the members apart (AISDLC-853); the sole member of a family
+        # renders under the family's name with the family's label (below).
         rows = type_registry.classification_digest(two_reg)
-        assert [r["type"] for r in rows] == [MEMBER, "brief-globex"]
-        assert {r["entity"] for r in rows} == {"Brief"}
-        # Still one row per member: each carries its own merged signals.
+        assert [r["type"] for r in rows] == [MEMBER, OTHER]
+        # brief-globex declares display.entity (the override form of the label); brief-acme
+        # keeps the family's entity and derives `<entity> (<project>)`.
+        assert {r["entity"] for r in rows} == {"Brief", "Globex Brief"}
+        assert {r["label"] for r in rows} == {"Brief (ACME)", "Globex Brief"}
+        assert [r["family"] for r in rows] == [FAMILY, FAMILY]
+        assert [r["project"] for r in rows] == ["ACME", "GLOBEX"]
+        # Still one row per member: each carries its own merged signals, and its OWN ones
+        # (the domain signals, from the member's file) under own_signals.
         assert rows[0]["signals"][-1] == "looked up in the acme catalogue"
         assert rows[1]["signals"][-1] == "a globex-only fixture cue"
+        assert rows[0]["own_signals"] == ["looked up in the acme catalogue"]
+        assert rows[1]["own_signals"] == ["a globex-only fixture cue"]
+        for row in rows:
+            assert row["signals"][: -len(row["own_signals"])] == [
+                "a one-quarter plan for one team",
+                "a fixture brief cue",
+            ]
+
+    def test_two_member_rows_render_the_member_lines(self):
+        """The text form of a two-member family: ``Label:`` after the heading, ``Family:`` and
+        ``Project:`` after ``Driver:``, ``Member signals:`` after ``Signals:``; a member's own
+        ``examples`` list replaces the family's."""
+        result = _registry("classification")
+        assert result.returncode == 0, result.stderr
+        out = result.stdout
+        assert out.startswith(
+            f"TYPES: {MEMBER}, {OTHER}\n\n## {MEMBER} (Brief)\nLabel: Brief (ACME)\n"
+        )
+        assert (
+            "Driver: a fixture author\n"
+            f"Family: {FAMILY} (members {MEMBER}, {OTHER})\n"
+            "Project: ACME\n"
+            "Signals: a one-quarter plan for one team; a fixture brief cue; "
+            "looked up in the acme catalogue\n"
+            "Member signals: looked up in the acme catalogue\n"
+            "Counter-signals: a multi-year programme\n"
+            "Examples:\n- Write the Q3 brief for the onboarding team\n"
+        ) in out
+        assert (f"\n## {OTHER} (Globex Brief)\nLabel: Globex Brief\nSummary: ") in out
+        assert f"Family: {FAMILY} (members {MEMBER}, {OTHER})\nProject: GLOBEX\n" in out
+        assert "Member signals: a globex-only fixture cue\n" in out
+        assert "Examples:\n- Write the Globex launch brief\n" in out
+        assert out.count("Label: ") == out.count("Family: ") == out.count("Member signals: ") == 2
+        # the roster is the registry's member list, the set the label was counted over
+        reg = _load(FAMILIES_ROOT)
+        roster = ", ".join(reg.members(FAMILY))
+        assert out.count(f"Family: {FAMILY} (members {roster})\n") == 2
+        assert (
+            type_registry.render_classification_digest(
+                type_registry.classification_digest(reg), reg
+            )
+            == out
+        )
+        # `--others rfe` beside the shipped types: the two member rows, each with the full roster
+        others = _registry(
+            "classification", "--others", "rfe", root="types", extra_roots=FAMILIES_REL
+        )
+        assert (others.returncode, others.stderr) == (0, "")
+        assert others.stdout.startswith(f"TYPES: {MEMBER}, {OTHER}, {SHIPPED_FAMILY}\n")
+        assert others.stdout.count(f"Family: {FAMILY} (members {roster})\n") == 2
+
+    def test_a_sole_member_and_the_shipped_types_render_no_member_lines(self, single_root):
+        """The member lines are for a family with two or more members only: the sole member of
+        a family (its row under the family's name) and a standalone type render as before."""
+        for kwargs in (
+            {"root": single_root},
+            {"root": "types", "extra_roots": single_root},
+            {"root": "types"},
+        ):
+            result = _registry("classification", **kwargs)
+            assert result.returncode == 0, result.stderr
+            for line in self.MEMBER_LINES:
+                assert line not in result.stdout, (kwargs, line)
+        rows = type_registry.classification_digest(_load(single_root))
+        assert [(r["type"], r["label"], r["family"]) for r in rows] == [(FAMILY, "Brief", FAMILY)]
 
     def test_a_sole_member_renders_under_the_family_name_beside_the_shipped_types(
         self, combined_reg, single_reg
@@ -498,18 +628,51 @@ class TestClassification:
         assert type_registry.digest_label(single_reg, single_reg.get(MEMBER)) == FAMILY
         assert type_registry.digest_label(single_reg, single_reg.get(MEMBER)) != MEMBER
 
-    def test_others_on_a_two_member_family_excludes_the_member_itself_only(self):
-        result = _registry("classification", "--others", MEMBER, "--json")
+    @pytest.mark.parametrize("others", [MEMBER, OTHER, FAMILY])
+    def test_others_on_a_two_member_family_excludes_the_whole_family(self, others):
+        """AISDLC-853: siblings are never "other types" — an item of one member filed under
+        another is a project misfile, not a type misfile — so ``--others`` drops the member's
+        whole family and accepts the family's name whatever its member count. On the fixture
+        root nothing is left; beside the shipped types the two standalone rows remain."""
+        result = _registry("classification", "--others", others, "--json")
         assert result.returncode == 0, result.stderr
-        assert [r["type"] for r in json.loads(result.stdout)] == ["brief-globex"]
+        assert json.loads(result.stdout) == []
+        text = _registry("classification", "--others", others)
+        assert (text.returncode, text.stdout, text.stderr) == (
+            0,
+            type_registry.OTHERS_EMPTY_LINE + "\n",
+            "",
+        )
+        assert text.stdout == "TYPES: none (no other create-stage type is installed)\n"
+        combined = _registry(
+            "classification", "--others", others, "--json", root="types", extra_roots=FAMILIES_REL
+        )
+        assert combined.returncode == 0, combined.stderr
+        assert [r["type"] for r in json.loads(combined.stdout)] == ["rfe", "initiative"]
+        combined_text = _registry(
+            "classification", "--others", others, root="types", extra_roots=FAMILIES_REL
+        )
+        # the blocks follow the TYPES line: never a whole-stdout ==
+        assert combined_text.stdout.startswith("TYPES: rfe, initiative\n\n## rfe (RFE)\n")
+        assert f"## {MEMBER} (" not in combined_text.stdout
+        assert f"## {OTHER} (" not in combined_text.stdout
 
-    def test_try_canonical_ignores_a_corrupted_stored_value(self, single_reg):
-        # A list- or mapping-valued stored `type:` is never a name: the readers compare it as
-        # written instead of crashing.
-        assert single_reg.try_canonical(["brief"]) is None
-        assert single_reg.try_canonical({"type": "brief"}) is None
-        assert single_reg.try_canonical(None) is None
-        assert single_reg.try_canonical(FAMILY) == MEMBER
+    def test_others_on_a_two_member_family_is_not_gated_by_headless(self):
+        for env in ({"CI": "true"}, {"RFE_CREATOR_HEADLESS": "1"}):
+            result = _registry("classification", "--others", MEMBER, env=env)
+            assert (result.returncode, result.stdout) == (
+                0,
+                type_registry.OTHERS_EMPTY_LINE + "\n",
+            ), env
+            beside = _registry(
+                "classification",
+                "--others",
+                MEMBER,
+                root="types",
+                extra_roots=FAMILIES_REL,
+                env=env,
+            )
+            assert beside.stdout.startswith("TYPES: rfe, initiative\n"), env
 
     @pytest.mark.parametrize("others", [MEMBER, FAMILY])
     def test_others_excludes_the_family_row(self, single_root, others):
@@ -519,15 +682,150 @@ class TestClassification:
         assert result.returncode == 0, result.stderr
         assert [r["type"] for r in json.loads(result.stdout)] == ["rfe", "initiative"]
 
-    def test_others_two_member_family_is_refused(self):
-        result = _registry("classification", "--others", FAMILY, "--json")
-        assert (result.returncode, result.stdout) == (1, "")
-        assert result.stderr == f"ERROR: {TWO_MEMBER_TEXT}\n"
+    def test_others_a_two_member_family_name_drops_the_same_rows_as_a_member(self):
+        # `--others <family>` is no longer canonical()'s refusal: a family of any member count
+        # names the rows to drop (the members' and, for a sole member, the family-named row).
+        by_family = _registry("classification", "--others", FAMILY, "--json")
+        by_member = _registry("classification", "--others", MEMBER, "--json")
+        assert (by_family.returncode, by_family.stderr) == (0, "")
+        assert by_family.stdout == by_member.stdout
+        beside = _registry(
+            "classification", "--others", FAMILY, "--json", root="types", extra_roots=FAMILIES_REL
+        )
+        assert (beside.returncode, beside.stderr) == (0, "")
+        assert [r["type"] for r in json.loads(beside.stdout)] == ["rfe", "initiative"]
 
     def test_others_unknown_keeps_the_registry_text(self, single_root):
         result = _registry("classification", "--others", "bogus", "--json", root=single_root)
         assert (result.returncode, result.stdout) == (1, "")
         assert result.stderr == "ERROR: unknown type 'bogus'; available: brief-acme\n"
+
+    def test_the_shipped_member_beside_a_second_initiative_member(self, two_initiative_root):
+        """The day a sibling registers: the family's label leaves the TYPES line, the shipped
+        member renders under its own name with the derived ``Initiative (RHAISTRAT)`` label
+        (its file declares no ``display.entity``) and its own two signals under ``Member
+        signals:``, the sibling with the label it declares; ``--others`` on the family or on
+        either member leaves ``rfe`` alone, ``--others rfe`` keeps both members."""
+        report = _validate(two_initiative_root, eval_gate=False)
+        assert report.ok, report.lines()
+        assert report.families == [SHIPPED_FAMILY]
+        own = _read_yaml(TYPES_ROOT / SHIPPED_MEMBER / "type.yaml")["classification"]["signals"]
+        result = _registry("classification", root=two_initiative_root)
+        assert (result.returncode, result.stderr) == (0, "")
+        out = result.stdout
+        assert out.startswith(
+            f"TYPES: rfe, {SECOND_INITIATIVE}, {SHIPPED_MEMBER}\n\n## rfe (RFE)\nSummary: "
+        )
+        assert f"\n## {SECOND_INITIATIVE} (Hooli Initiative)\nLabel: Hooli Initiative\n" in out
+        assert f"\n## {SHIPPED_MEMBER} (Initiative)\nLabel: Initiative (RHAISTRAT)\n" in out
+        assert (
+            f"Family: {SHIPPED_FAMILY} (members {SECOND_INITIATIVE}, {SHIPPED_MEMBER})\n"
+            "Project: RHAISTRAT\n"
+        ) in out
+        assert "Member signals: " + "; ".join(own) + "\n" in out
+        assert f"## {SHIPPED_FAMILY} (" not in out
+        rows = json.loads(_registry("classification", "--json", root=two_initiative_root).stdout)
+        assert [(r["type"], r["label"], r["family"], r["project"]) for r in rows] == [
+            ("rfe", "RFE", None, "RHAIRFE"),
+            (SECOND_INITIATIVE, "Hooli Initiative", SHIPPED_FAMILY, "HOOLI"),
+            (SHIPPED_MEMBER, "Initiative (RHAISTRAT)", SHIPPED_FAMILY, "RHAISTRAT"),
+        ]
+        assert rows[2]["own_signals"] == own
+        for others, left in (
+            (SHIPPED_FAMILY, ["rfe"]),
+            (SHIPPED_MEMBER, ["rfe"]),
+            (SECOND_INITIATIVE, ["rfe"]),
+            ("rfe", [SECOND_INITIATIVE, SHIPPED_MEMBER]),
+        ):
+            result = _registry(
+                "classification", "--others", others, "--json", root=two_initiative_root
+            )
+            assert result.returncode == 0, (others, result.stderr)
+            assert [r["type"] for r in json.loads(result.stdout)] == left, others
+
+    def test_the_family_roster_names_a_member_without_the_create_stage(self, tmp_path):
+        """Review on #317 (1): a member may drop the ``create`` stage (its own ``stages`` list
+        replaces the family's) and gate 1 accepts it; it then has no digest row, yet the family
+        has two members — the shipped member's label is the derived one — so the ``Family:``
+        roster names it too, on the plain form and on ``--others rfe`` (the review agent's): the
+        roster is the registry's member list, not the rows'."""
+        root = _two_initiative_root(
+            tmp_path / "types",
+            SECOND_INITIATIVE_YAML.replace(
+                "pipeline:\n", "pipeline:\n  stages: [review, submit, split, auto-fix, speedrun]\n"
+            ),
+        )
+        report = _validate(root, eval_gate=False)
+        assert report.ok, report.lines()
+        reg = _load(root)
+        assert reg.members(SHIPPED_FAMILY) == [SECOND_INITIATIVE, SHIPPED_MEMBER]
+        assert "create" not in reg.get(SECOND_INITIATIVE).get("pipeline.stages")
+        result = _registry("classification", root=root)
+        assert (result.returncode, result.stderr) == (0, "")
+        out = result.stdout
+        assert out.startswith(f"TYPES: rfe, {SHIPPED_MEMBER}\n\n## rfe (RFE)\n")
+        assert f"## {SECOND_INITIATIVE} (" not in out
+        assert f"\n## {SHIPPED_MEMBER} (Initiative)\nLabel: Initiative (RHAISTRAT)\n" in out
+        assert (
+            f"Family: {SHIPPED_FAMILY} (members {SECOND_INITIATIVE}, {SHIPPED_MEMBER})\n"
+            "Project: RHAISTRAT\n"
+        ) in out
+        assert f"(members {SHIPPED_MEMBER})" not in out
+        rows = json.loads(_registry("classification", "--json", root=root).stdout)
+        assert [(r["type"], r["label"]) for r in rows] == [
+            ("rfe", "RFE"),
+            (SHIPPED_MEMBER, "Initiative (RHAISTRAT)"),
+        ]
+        # a caller without a registry gets the members that have a row
+        assert f"(members {SHIPPED_MEMBER})\n" in type_registry.render_classification_digest(rows)
+        assert type_registry.render_classification_digest(rows, reg) == out
+        # the review agent's form: `--others rfe` leaves the member's row, the roster stays whole
+        others = _registry("classification", "--others", "rfe", root=root)
+        assert (others.returncode, others.stderr) == (0, "")
+        assert others.stdout.startswith(
+            f"TYPES: {SHIPPED_MEMBER}\n\n## {SHIPPED_MEMBER} (Initiative)\n"
+            "Label: Initiative (RHAISTRAT)\n"
+        )
+        assert (
+            f"Family: {SHIPPED_FAMILY} (members {SECOND_INITIATIVE}, {SHIPPED_MEMBER})\n"
+            "Project: RHAISTRAT\n"
+        ) in others.stdout
+        assert f"(members {SHIPPED_MEMBER})" not in others.stdout
+
+    def test_a_member_without_own_signals_renders_no_member_signals_line(self, tmp_path):
+        """Review on #317 (2): a member whose own file declares no ``classification`` block
+        inherits the family's and passes gate 1; its text block carries no ``Member signals:``
+        line (never a blank one with a trailing space) while its JSON row keeps
+        ``own_signals: []``; the sibling's line is unchanged."""
+        head, _, tail = SECOND_INITIATIVE_YAML.partition("classification:\n")
+        member_yaml = head + tail[tail.index("conventions:\n") :]
+        assert "classification" not in member_yaml
+        root = _two_initiative_root(tmp_path / "types", member_yaml)
+        report = _validate(root, eval_gate=False)
+        assert report.ok, report.lines()
+        result = _registry("classification", root=root)
+        assert (result.returncode, result.stderr) == (0, "")
+        out = result.stdout
+        assert out.startswith(f"TYPES: rfe, {SECOND_INITIATIVE}, {SHIPPED_MEMBER}\n")
+        assert "Member signals: \n" not in out
+        assert "Member signals:\n" not in out
+        own = _read_yaml(TYPES_ROOT / SHIPPED_MEMBER / "type.yaml")["classification"]["signals"]
+        assert out.count("Member signals: ") == 1
+        assert "Member signals: " + "; ".join(own) + "\n" in out
+        family_block = _read_yaml(TYPES_ROOT / SHIPPED_FAMILY / "type.yaml")["classification"]
+        hooli = out[out.index(f"## {SECOND_INITIATIVE} (") : out.index(f"## {SHIPPED_MEMBER} (")]
+        assert (
+            "Signals: " + "; ".join(family_block["signals"]) + "\n"
+            "Counter-signals: " + "; ".join(family_block["counter_signals"]) + "\n"
+            "Examples:\n"
+        ) in hooli
+        assert "Member signals" not in hooli
+        rows = json.loads(_registry("classification", "--json", root=root).stdout)
+        assert [r["type"] for r in rows] == ["rfe", SECOND_INITIATIVE, SHIPPED_MEMBER]
+        assert rows[1]["own_signals"] == [] and "own_signals" in rows[1]
+        assert rows[1]["signals"] == family_block["signals"]
+        assert rows[1]["examples"] == family_block["examples"]
+        assert rows[2]["own_signals"] == own
 
 
 # ── validate_all(only=<family>) ─────────────────────────────────────────────────
@@ -636,14 +934,26 @@ class TestFrontmatter:
         )
         return combined_reg
 
-    def test_schema_for_a_family_typed_file_under_the_member_dir(self, alias_tables, tmp_path):
-        path = _task_file(tmp_path)
-        assert frontmatter._schema_for(str(path)) == f"{MEMBER}-task"
+    def test_schema_for_a_family_typed_file_under_the_member_dir_is_refused(
+        self, alias_tables, tmp_path
+    ):
+        # AISDLC-856: a stored family name is the unknown-type refusal, member directory or not;
+        # the member's own name reads under its schema.
+        path = _task_file(tmp_path, FAMILY_TASK)
+        with pytest.raises(frontmatter.SchemaTypeError) as exc:
+            frontmatter._schema_for(str(path))
+        assert str(exc.value) == (
+            f"{path}: frontmatter type: brief is not a registered type (registered types: rfe, "
+            "brief-acme, initiative-rhaistrat)"
+        )
         review = _write_text(
             tmp_path / "artifacts" / f"{MEMBER}-reviews" / "BRA-1-review.md",
             "---\ntype: brief\n---\n",
         )
-        assert frontmatter._schema_for(str(review)) == f"{MEMBER}-review"
+        with pytest.raises(frontmatter.SchemaTypeError) as exc:
+            frontmatter._schema_for(str(review))
+        assert "frontmatter type: brief is not a registered type" in str(exc.value)
+        assert frontmatter._schema_for(str(_task_file(tmp_path, stem="BRA-2"))) == f"{MEMBER}-task"
 
     def test_schema_for_still_refuses_a_foreign_type_under_the_member_dir(
         self, alias_tables, tmp_path
@@ -657,9 +967,15 @@ class TestFrontmatter:
             "— move the file or fix the type field"
         )
 
-    def test_directory_disagreement_compares_through_the_alias(self, alias_tables, tmp_path):
+    def test_directory_disagreement_compares_as_written(self, alias_tables, tmp_path):
         path = _task_file(tmp_path)
-        assert frontmatter._directory_disagreement(str(path), f"{MEMBER}-task", FAMILY) is None
+        assert frontmatter._directory_disagreement(str(path), f"{MEMBER}-task", MEMBER) is None
+        # AISDLC-856: `type=<family>` disagrees with the member's directory like any other name.
+        family = frontmatter._directory_disagreement(str(path), f"{MEMBER}-task", FAMILY)
+        assert family.startswith(
+            f"{path} is under the brief-acme task directory (brief-acme-task by path) but "
+            "type=brief would make its type brief;"
+        )
         foreign = frontmatter._directory_disagreement(str(path), f"{MEMBER}-task", "rfe")
         assert foreign.startswith(
             f"{path} is under the brief-acme task directory (brief-acme-task by path) but "
@@ -678,31 +994,33 @@ class TestFrontmatter:
                 f"invalid choice: {bad!r} (choose from 'brief-acme-task', 'brief-acme-review')"
             )
 
-    def test_cli_set_type_family_under_the_member_dir_is_written_as_given(
-        self, single_root, tmp_path
-    ):
+    def test_cli_set_type_family_under_the_member_dir_is_refused(self, single_root, tmp_path):
         """Through the RFE_CREATOR_EXTRA_TYPES seam the script's own tables carry the member:
-        ``set ... type=brief`` passes the schema-owner check and the file keeps ``type: brief``
-        (never normalised to the member)."""
+        ``set ... type=brief`` is refused by the schema-owner check (AISDLC-856: a ``type=`` must
+        be the schema's own concrete name) and the file is left as written; ``type=brief-acme``
+        is written and read back as the member."""
         path = _task_file(tmp_path)
+        before = path.read_text(encoding="utf-8")
+        fields = ("brief_acme_id=BRA-1", "title=T", "priority=Major", "status=Draft")
         result = _cli(
-            FRONTMATTER_SCRIPT,
-            "set",
-            str(path),
-            "brief_acme_id=BRA-1",
-            "title=T",
-            "priority=Major",
-            "status=Draft",
-            f"type={FAMILY}",
-            env=_seam(single_root),
+            FRONTMATTER_SCRIPT, "set", str(path), *fields, f"type={FAMILY}", env=_seam(single_root)
+        )
+        assert (result.returncode, result.stdout) == (1, "")
+        assert result.stderr == (
+            f"Error: type=brief disagrees with the brief-acme-task schema that validates {path} "
+            "(its type is brief-acme)\n"
+        )
+        assert path.read_text(encoding="utf-8") == before
+        result = _cli(
+            FRONTMATTER_SCRIPT, "set", str(path), *fields, f"type={MEMBER}", env=_seam(single_root)
         )
         assert result.returncode == 0, result.stderr
         assert result.stdout == f"OK: {path}\n"
         text = path.read_text(encoding="utf-8")
-        assert "type: brief\n" in text and MEMBER not in text
+        assert f"type: {MEMBER}\n" in text and "type: brief\n" not in text
         read = _cli(FRONTMATTER_SCRIPT, "read", str(path), env=_seam(single_root))
         assert read.returncode == 0, read.stderr
-        assert json.loads(read.stdout)["type"] == FAMILY
+        assert json.loads(read.stdout)["type"] == MEMBER
 
     def test_cli_set_a_foreign_type_is_still_refused(self, single_root, tmp_path):
         path = _task_file(tmp_path)
@@ -712,7 +1030,7 @@ class TestFrontmatter:
             f"Error: type=rfe disagrees with the brief-acme-task schema that validates {path} "
             "(its type is brief-acme)\n"
         )
-        assert path.read_text(encoding="utf-8") == FAMILY_TASK
+        assert path.read_text(encoding="utf-8") == MEMBER_TASK
 
     def test_cli_schema_family_task_names_the_members_schema(self, single_root):
         result = _cli(FRONTMATTER_SCRIPT, "schema", f"{FAMILY}-task", env=_seam(single_root))
@@ -729,12 +1047,20 @@ class TestFrontmatter:
 
 
 class TestArtifactUtils:
-    def test_reject_declared_type_conflict_accepts_the_family_name(
+    def test_reject_declared_type_conflict_refuses_the_family_name(
         self, monkeypatch, combined_reg, member, tmp_path
     ):
+        # AISDLC-856: a stored family name is a conflict like any other foreign name; the
+        # member's own name passes the pre-flight.
         monkeypatch.setattr(artifact_utils, "_TYPES", combined_reg)
         path = _task_file(tmp_path)
         assert artifact_utils._reject_declared_type_conflict(str(path), member, "rename") is None
+        family = _task_file(tmp_path, FAMILY_TASK, stem="BRA-3")
+        with pytest.raises(ValueError) as exc:
+            artifact_utils._reject_declared_type_conflict(str(family), member, "rename")
+        assert str(exc.value) == (
+            f"rename: {family} declares type='brief', expected brief-acme; nothing renamed"
+        )
         foreign = _task_file(tmp_path, "---\ntype: rfe\n---\n\nBody.\n", stem="BRA-2")
         with pytest.raises(ValueError) as exc:
             artifact_utils._reject_declared_type_conflict(str(foreign), member, "rename")
@@ -742,16 +1068,22 @@ class TestArtifactUtils:
             f"rename: {foreign} declares type='rfe', expected brief-acme; nothing renamed"
         )
 
-    def test_type_for_probes_the_declared_family_name(self, monkeypatch, combined_reg, tmp_path):
+    def test_type_for_probes_the_declared_name_as_written(
+        self, monkeypatch, combined_reg, tmp_path
+    ):
         """A provisional id (one every Jira type's generic grammar admits) is routed by the
-        ``type:`` its task file declares: ``brief`` under the member's dir selects the member."""
+        ``type:`` its task file declares, compared as written (AISDLC-856): ``brief-acme`` under
+        the member's dir selects the member; ``brief`` is a miss and the id takes the rfe
+        default, like any other foreign name."""
         monkeypatch.setattr(artifact_utils, "_TYPES", combined_reg)
         found = combined_reg.candidates("ZZZ-1")
         assert found.provisional and MEMBER in found.names
         _task_file(tmp_path, stem="ZZZ-1")
+        _task_file(tmp_path, FAMILY_TASK, stem="ZZZ-3")
         artifacts = str(tmp_path / "artifacts")
         assert artifact_utils._type_for("ZZZ-1", artifacts_dir=artifacts).name == MEMBER
         assert artifact_utils._type_for("ZZZ-2", artifacts_dir=artifacts).name == "rfe"
+        assert artifact_utils._type_for("ZZZ-3", artifacts_dir=artifacts).name == "rfe"
 
     def test_rename_error_label_is_keyed_by_the_family(self, member, shipped_reg):
         assert artifact_utils._rename_error_label(member) == "rename_brief_to_jira_key"
@@ -775,12 +1107,12 @@ class TestBootstrapSnapshot:
         return single_reg
 
     @staticmethod
-    def _config(member, type_name=MEMBER):
+    def _config(member):
         """BOOTSTRAP_CONFIG's row shape for the member (report_prefix, item_key, type)."""
         return {
             "report_prefix": member.get("snapshot.report_prefix"),
             "item_key": member.get("reporting.item_key"),
-            "type": type_name,
+            "type": MEMBER,
         }
 
     def _write(self, tmp_path, body, prefix):
@@ -789,22 +1121,18 @@ class TestBootstrapSnapshot:
         _write_text(path, body)
         return str(results), str(path)
 
-    def test_a_family_typed_report_is_read_under_the_member_config(
-        self, alias_registry, member, tmp_path
-    ):
+    def test_a_family_typed_report_is_refused(self, alias_registry, member, tmp_path):
+        # AISDLC-856: a report's stored type is compared as written — the family's name is
+        # another type's report; the member's own name reads in full.
         cfg = self._config(member)
         assert cfg["report_prefix"] == "brief-acme-run-" and cfg["item_key"] == "per_brief"
-        results, _ = self._write(tmp_path, "type: brief\n" + self.ENTRY, cfg["report_prefix"])
-        ids, report = bootstrap_snapshot._load_run_report(results, self.RUN, config=cfg)
-        assert ids == {"ACME-1"} and report["type"] == FAMILY
-
-    def test_a_member_typed_report_is_read_under_a_config_built_from_the_alias(
-        self, alias_registry, member, tmp_path
-    ):
-        cfg = self._config(member, type_name=FAMILY)
+        results, path = self._write(tmp_path, "type: brief\n" + self.ENTRY, cfg["report_prefix"])
+        with pytest.raises(ValueError) as exc:
+            bootstrap_snapshot._load_run_report(results, self.RUN, config=cfg)
+        assert str(exc.value) == f"run report {path} is a brief report, expected brief-acme"
         results, _ = self._write(tmp_path, "type: brief-acme\n" + self.ENTRY, cfg["report_prefix"])
-        ids, _ = bootstrap_snapshot._load_run_report(results, self.RUN, config=cfg)
-        assert ids == {"ACME-1"}
+        ids, report = bootstrap_snapshot._load_run_report(results, self.RUN, config=cfg)
+        assert ids == {"ACME-1"} and report["type"] == MEMBER
 
     def test_another_type_is_still_refused(self, alias_registry, member, tmp_path):
         cfg = self._config(member)
@@ -848,18 +1176,25 @@ class TestPipelineState:
         ) in err
         assert not os.path.exists(ps.STATE_FILE)
 
-    def test_load_state_canonicalises_a_family_typed_state_in_memory(self, alias_pipeline):
-        _write_yaml(Path(ps.STATE_FILE), _state(type=FAMILY))
-        before = Path(ps.STATE_FILE).read_text(encoding="utf-8")
-        assert "type: brief\n" in before
-        assert ps._load_state()["type"] == MEMBER
-        # Never rewritten by the loader: the next _save_state persists the member.
-        assert Path(ps.STATE_FILE).read_text(encoding="utf-8") == before
-
-    @pytest.mark.parametrize("name", ["rfe", MEMBER, "zzz"])
+    @pytest.mark.parametrize("name", ["rfe", MEMBER, FAMILY, "zzz"])
     def test_load_state_leaves_a_concrete_or_unknown_name_alone(self, alias_pipeline, name):
+        # AISDLC-856: the family's name is left as written too — nothing is canonicalised in
+        # memory; the validators see the stored value.
         _write_yaml(Path(ps.STATE_FILE), _state(type=name))
         assert ps._load_state()["type"] == name
+
+    def test_a_family_typed_state_is_refused_by_the_acting_commands(self, alias_pipeline, capsys):
+        # D8: `_validate_state_values` refuses the stored family name on every acting command,
+        # exactly as it refuses any unknown name; the file is never rewritten.
+        _write_yaml(Path(ps.STATE_FILE), _state(type=FAMILY))
+        before = Path(ps.STATE_FILE).read_text(encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            ps.advance(ps._load_state())
+        assert exc.value.code == 1
+        assert capsys.readouterr().err.startswith(
+            "[validate-state] refusing to run: type='brief' is not one of "
+        )
+        assert Path(ps.STATE_FILE).read_text(encoding="utf-8") == before
 
 
 # ── clone_results_repo.type_layouts ─────────────────────────────────────────────
@@ -1012,7 +1347,7 @@ class TestCanonicalCli:
 class TestWriters:
     """The argv half of the seam: the scripts the pipeline and the autofixer launch with
     ``--type <name>`` convert the family's name at argparse, write the MEMBER's name into what
-    they produce, and compare what they read back through ``try_canonical``. Exact texts are
+    they produce, and read back a stored name as written (AISDLC-856). Exact texts are
     taken from real runs."""
 
     RUN = "20260101-000000"
@@ -1114,17 +1449,25 @@ class TestWriters:
             "argument --type: invalid choice: 'brief' (choose from 'rfe', 'initiative-rhaistrat')"
         ) in without.stderr
 
-    def test_read_revise_passes_compares_the_state_type_through_the_alias(
+    def test_read_revise_passes_compares_the_state_type_as_written(
         self, monkeypatch, combined_reg, tmp_path
     ):
-        """A state file written under the family's name belongs to the member's run; one of
-        another type is refused with the spelling it carries."""
+        """The member's own state file is read in full; one written under the family's name
+        belongs to another run (AISDLC-856), like one of another type — both are refused with
+        the spelling they carry."""
         monkeypatch.setattr(submit, "_TYPES", combined_reg)
         passes = {"ACME-1": 1, "ACME-2": 0}
         own = _write_yaml(
-            tmp_path / "own.yaml", _state(type=FAMILY, **{submit.REVISE_PASSES_KEY: passes})
+            tmp_path / "own.yaml", _state(type=MEMBER, **{submit.REVISE_PASSES_KEY: passes})
         )
         assert submit._read_revise_passes(MEMBER, str(own)) == (passes, None)
+        family = _write_yaml(
+            tmp_path / "family.yaml", _state(type=FAMILY, **{submit.REVISE_PASSES_KEY: passes})
+        )
+        assert submit._read_revise_passes(MEMBER, str(family)) == (
+            {},
+            "belongs to another type (brief)",
+        )
         foreign = _write_yaml(
             tmp_path / "foreign.yaml", _state(type="rfe", **{submit.REVISE_PASSES_KEY: passes})
         )
@@ -1162,7 +1505,12 @@ class TestWriters:
     @pytest.mark.parametrize(
         "declared, reported",
         [
-            (FAMILY, ""),
+            (MEMBER, ""),
+            (
+                FAMILY,
+                "verify_phase: artifacts/brief-acme-reviews/ACME-1-review.md: review declares "
+                "type='brief', expected brief-acme; not stamped\n",
+            ),
             (
                 "rfe",
                 "verify_phase: artifacts/brief-acme-reviews/ACME-1-review.md: review declares "
@@ -1170,13 +1518,13 @@ class TestWriters:
             ),
         ],
     )
-    def test_verify_d8_judges_a_declared_type_through_the_alias(
+    def test_verify_d8_judges_a_declared_type_as_written(
         self, alias_verify, capsys, declared, reported
     ):
         """D8's declared-type branch: a review under the member's reviews dir that declares the
-        family's name is the member's own (left alone, silently); one that declares another
-        type is reported once and not stamped. Either way the file stays byte-identical and the
-        id stays active."""
+        member's name is left alone, silently; one that declares another name — the family's
+        included (AISDLC-856) — is reported once and not stamped. Either way the file stays
+        byte-identical and the id stays active."""
         review = self.REVIEW.replace("score: 7\n", f"type: {declared}\nscore: 7\n")
         path = _write_text(Path("artifacts") / f"{MEMBER}-reviews" / "ACME-1-review.md", review)
         _write_text(Path("ids.txt"), "ACME-1\n")

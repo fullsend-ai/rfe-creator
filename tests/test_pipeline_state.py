@@ -160,6 +160,85 @@ class TestInit:
             ps.cmd_init([])
         assert not os.path.exists(ps.DISPATCH_MARKER)
 
+    def _init_with_workspace(self, tmp_dir, monkeypatch, *flags):
+        """init --workspace-root over a file binding rfe to KONFLUX, under an empty env (no CI
+        marker: the headless predicate reads the registry's environment)."""
+        import io
+        from contextlib import redirect_stdout
+
+        import type_registry
+
+        monkeypatch.setattr(ps, "_TYPES", type_registry.load(env={}))
+        (tmp_dir / "rfe-creator.yaml").write_text(
+            "bindings:\n  rfe:\n    jira: { project: KONFLUX }\n", encoding="utf-8"
+        )
+        with redirect_stdout(io.StringIO()):
+            ps.cmd_init(["--type", "rfe", "--workspace-root", ".", *flags])
+        return ps._load_state()
+
+    def test_init_workspace_root_carries_the_bindings_into_the_launch_block(
+        self, tmp_dir, monkeypatch
+    ):
+        """The dispatcher's launch blocks (every delegated agent) render the workspace project
+        and BINDING_ENV, not the descriptor binding (AISDLC-947)."""
+        state = self._init_with_workspace(tmp_dir, monkeypatch)
+        assert state["workspace_bindings"] == {"rfe": {"jira": {"project": "KONFLUX"}}}
+        block = dict(ps._launch_block(state))
+        assert block["PROJECT"] == "KONFLUX"
+        assert block["BINDING_ENV"] == "RFE_CREATOR_BINDING_RFE_PROJECT=KONFLUX"
+
+    def test_init_workspace_root_is_ignored_headless(self, tmp_dir, monkeypatch):
+        state = self._init_with_workspace(tmp_dir, monkeypatch, "--headless")
+        assert "workspace_bindings" not in state
+        assert dict(ps._launch_block(state))["BINDING_ENV"] == ""
+
+    def test_init_without_workspace_root_keeps_the_descriptor_binding(self, tmp_dir):
+        import io
+        from contextlib import redirect_stdout
+
+        (tmp_dir / "rfe-creator.yaml").write_text(
+            "bindings:\n  rfe:\n    jira: { project: KONFLUX }\n", encoding="utf-8"
+        )
+        with redirect_stdout(io.StringIO()):
+            ps.cmd_init(["--type", "rfe"])
+        state = ps._load_state()
+        assert "workspace_bindings" not in state
+        assert dict(ps._launch_block(state))["BINDING_ENV"] == ""
+
+    def test_an_exported_binding_covers_the_file_field_in_the_launch_block(
+        self, tmp_dir, monkeypatch
+    ):
+        """The auto-fix skill never prefixes a command, so the dispatcher's environment holds only
+        genuine overrides: an exported typed variable outranks the file, whatever value it
+        carries, and the delegated block renders it as PROJECT with no BINDING_ENV."""
+        import type_registry
+
+        state = self._init_with_workspace(tmp_dir, monkeypatch)
+        for exported in ("ACME", "KONFLUX"):
+            monkeypatch.setattr(
+                ps,
+                "_TYPES",
+                type_registry.load(env={"RFE_CREATOR_BINDING_RFE_PROJECT": exported}),
+            )
+            block = dict(ps._launch_block(state))
+            assert (block["PROJECT"], block["BINDING_ENV"]) == (exported, "")
+
+    def test_recorded_bindings_are_ignored_when_the_state_or_the_environment_is_headless(
+        self, tmp_dir, monkeypatch
+    ):
+        """An interactive state resumed under CI, or a headless state carrying an injected
+        workspace_bindings, renders the descriptor binding: the file is an interactive trust
+        boundary."""
+        import type_registry
+
+        state = self._init_with_workspace(tmp_dir, monkeypatch)
+        monkeypatch.setattr(ps, "_LAUNCH_BLOCKS", {})
+        monkeypatch.setattr(ps, "_TYPES", type_registry.load(env={"CI": "true"}))
+        assert dict(ps._launch_block(state))["BINDING_ENV"] == ""
+        monkeypatch.setattr(ps, "_TYPES", type_registry.load(env={}))
+        assert dict(ps._launch_block(dict(state, headless=True)))["BINDING_ENV"] == ""
+        assert dict(ps._launch_block(state))["BINDING_ENV"] != ""
+
     def test_resets_state_on_reinit(self, tmp_dir):
         """init resets pipeline state even if prior state exists."""
         ps._save_state(make_state(phase="COLLECT", batch=3, reassess_cycle=2))
@@ -4310,16 +4389,44 @@ class TestInitTypeChoices:
         assert ps._load_state()["type"] == persisted
         assert buf.getvalue() == f"Initialized pipeline state: type={persisted} batch_size=50\n"
 
-    def test_pre_split_state_naming_the_family_loads_as_the_member(self, tmp_dir):
+    def test_set_phase_on_a_family_typed_state_leaves_the_file_unchanged(self, tmp_dir, capsys):
+        """``set-phase`` validates before it saves: a rejected phase change (a stored family
+        name, AISDLC-856, or any unregistered type) must not have moved the phase or reset the
+        wave count on disk."""
+        import yaml
+
+        os.makedirs(os.path.dirname(ps.STATE_FILE) or ".", exist_ok=True)
+        with open(ps.STATE_FILE, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(make_state(type="initiative", phase="BATCH_START", wave_ordinal=3), fh)
+        with open(ps.STATE_FILE, "rb") as fh:
+            before = fh.read()
+        with pytest.raises(SystemExit) as exc_info:
+            ps.cmd_set_phase(["REVIEW"])
+        assert exc_info.value.code == 1
+        assert "[validate-state] refusing to run: type='initiative'" in capsys.readouterr().err
+        with open(ps.STATE_FILE, "rb") as fh:
+            assert fh.read() == before
+
+    def test_pre_split_state_naming_the_family_is_left_as_written_and_refused(
+        self, tmp_dir, capsys
+    ):
         """A tmp/pipeline-state.yaml written before the split says `type: initiative`; the
-        tables are keyed by the member, so _load_state canonicalises in memory and never
-        rewrites the file on read (AISDLC-851)."""
+        loader leaves it as written (AISDLC-856: nothing is canonicalised in memory) and the
+        acting commands refuse it through _validate_state_values, as they do any unknown name.
+        The file is never rewritten."""
         import yaml
 
         os.makedirs(os.path.dirname(ps.STATE_FILE) or ".", exist_ok=True)
         with open(ps.STATE_FILE, "w", encoding="utf-8") as fh:
             yaml.safe_dump(make_state(type="initiative"), fh)
-        assert ps._load_state()["type"] == MEMBER
+        assert ps._load_state()["type"] == "initiative"
+        with pytest.raises(SystemExit) as exc_info:
+            ps.advance(ps._load_state())
+        assert exc_info.value.code == 1
+        assert (
+            "[validate-state] refusing to run: type='initiative' is not one of "
+            "['initiative-rhaistrat', 'rfe']"
+        ) in capsys.readouterr().err
         with open(ps.STATE_FILE, encoding="utf-8") as fh:
             assert yaml.safe_load(fh)["type"] == "initiative"
 

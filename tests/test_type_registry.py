@@ -54,8 +54,8 @@ SCRIPT = "scripts/type_registry.py"
 EPIC_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "types" / "epic" / "type.yaml"
 # The shipped registry (AISDLC-851): `initiative` is a type FAMILY (abstract, never a registered
 # name) and `initiative-rhaistrat` its sole member — the name every lookup, table, list and
-# `TYPE RESOLVED:` line carries. `--type initiative` (and a stored `type: initiative`) is the
-# family alias, kept below as an INPUT that must resolve to the member.
+# `TYPE RESOLVED:` line carries. `--type initiative` is the family alias, kept below as an INPUT
+# that must resolve to the member; a stored `type: initiative` is refused (AISDLC-856).
 MEMBER = "initiative-rhaistrat"
 FAMILY = "initiative"
 SHIPPED = ("rfe", MEMBER)  # registered names
@@ -940,7 +940,19 @@ class TestHeadlessGate:
 
 # `copy` is stdlib: binding() deep-copies the identity block so callers never alias descriptor
 # data; `dataclasses` is stdlib: the Candidates / Resolution result objects (PR-3a).
-ALLOWED_IMPORTS = {"argparse", "copy", "dataclasses", "json", "os", "re", "sys", "pathlib", "yaml"}
+# shlex (stdlib): BINDING_ENV's shell quoting (AISDLC-947).
+ALLOWED_IMPORTS = {
+    "argparse",
+    "copy",
+    "dataclasses",
+    "json",
+    "os",
+    "re",
+    "shlex",
+    "sys",
+    "pathlib",
+    "yaml",
+}
 
 
 class TestImportClean:
@@ -1030,6 +1042,14 @@ class TestCli:
         result = _cli("get", "rfe", "identity.local_prefix")
         assert result.returncode == 0
         assert result.stdout == "RFE-\n"
+
+    @pytest.mark.parametrize("name", ["rfe", MEMBER])
+    def test_get_org(self, name):
+        """The telemetry callers read the owning org this way (usage.json org); the member
+        inherits the family's."""
+        result = _cli("get", name, "org")
+        assert result.returncode == 0
+        assert result.stdout == "rhai\n"
 
     def test_get_null_prints_null(self):
         result = _cli("get", "initiative", "pipeline.rubric.export")
@@ -2091,7 +2111,7 @@ class TestResolve:
     # -- rung 3: artifact and id signals --------------------------------------------------
 
     def test_frontmatter_type(self, tmp_path):
-        art = _artifact(tmp_path / "anywhere" / "X-1.md", {"type": "initiative", "title": "t"})
+        art = _artifact(tmp_path / "anywhere" / "X-1.md", {"type": MEMBER, "title": "t"})
         res = resolve(_shipped(), artifact=art, env={})
         assert (res.type_name, res.rung, res.provisional) == (
             MEMBER,
@@ -2101,7 +2121,7 @@ class TestResolve:
         assert res.line() == "TYPE RESOLVED: initiative-rhaistrat (frontmatter type)"
 
     def test_frontmatter_type_beats_the_directory_and_the_stem(self, tmp_path):
-        art = _artifact(tmp_path / "rfe-tasks" / "RFE-001.md", {"type": "initiative"})
+        art = _artifact(tmp_path / "rfe-tasks" / "RFE-001.md", {"type": MEMBER})
         assert resolve(_shipped(), artifact=str(art), env={}).type_name == MEMBER
 
     def test_frontmatter_type_unknown(self, tmp_path):
@@ -2110,6 +2130,25 @@ class TestResolve:
             ResolveError, match="unknown type 'epic' \\(.*X-1.md frontmatter type:\\)"
         ):
             resolve(_shipped(), artifact=art, env={})
+
+    def test_frontmatter_family_type_is_unknown(self, tmp_path):
+        # D5 (AISDLC-856): a stored type name is compared as written — the family's name in
+        # frontmatter is the unknown-type refusal, under the member's directory or anywhere.
+        for rel in ("initiatives/INIT-1.md", "anywhere/X-1.md"):
+            art = _artifact(tmp_path / rel, {"type": FAMILY})
+            with pytest.raises(ResolveError) as excinfo:
+                resolve(_shipped(), artifact=str(art), env={})
+            assert str(excinfo.value) == (
+                f"unknown type 'initiative' ({art} frontmatter type:); registered types: rfe, "
+                "initiative-rhaistrat"
+            )
+            assert excinfo.value.exit_code == 1
+        result = _cli("resolve", "--artifact", str(art))
+        assert (result.returncode, result.stdout) == (1, "")
+        assert result.stderr == (
+            f"ERROR: unknown type 'initiative' ({art} frontmatter type:); registered types: rfe, "
+            "initiative-rhaistrat\n"
+        )
 
     def test_frontmatter_type_must_be_a_string(self, tmp_path):
         art = _artifact(tmp_path / "x" / "X-1.md", {"type": 5})
@@ -2196,9 +2235,10 @@ class TestResolve:
         assert excinfo.value.exit_code == 1
 
     def test_conflict_between_an_artifact_and_an_id(self, tmp_path):
-        art = _artifact(tmp_path / "x" / "X.md", {"type": "initiative"})
+        art = _artifact(tmp_path / "x" / "X.md", {"type": MEMBER})
         with pytest.raises(
-            ResolveError, match="X.md \\(type: initiative\\) -> initiative-rhaistrat, RFE-1 -> rfe"
+            ResolveError,
+            match="X.md \\(type: initiative-rhaistrat\\) -> initiative-rhaistrat, RFE-1 -> rfe",
         ):
             resolve(_shipped(), artifact=art, ids=["RFE-1"], env={})
         art = _artifact(tmp_path / "initiatives" / "X.md")
@@ -2385,12 +2425,18 @@ class TestResolve:
         assert ambiguous["candidates"] == ["rfe", MEMBER]
 
     def test_rung_vocabulary_is_pinned(self):
+        # AISDLC-853 added `--project`, `parent key` and `jql project` (the member ladder under
+        # `--type <family>`); the user guide names every rung in this order (test_user_guide_doc).
         assert type_registry.RESOLVE_RUNGS == (
             "--type",
+            "--project",
             "batch type",
             "frontmatter type",
             "artifact dir",
             "id grammar",
+            "parent key",
+            "jql project",
+            "workspace default",  # AISDLC-947: rfe-creator.yaml default_type / its env twin
             "legacy default",
         )
         assert type_registry.LEGACY_DEFAULT_TYPE == "rfe"
@@ -2510,7 +2556,7 @@ class TestResolveCli:
         assert rejected.returncode == 1 and "per-item 'type' key" in rejected.stderr
 
     def test_artifact_option(self, tmp_path):
-        art = _artifact(tmp_path / "x" / "X.md", {"type": "initiative"})
+        art = _artifact(tmp_path / "x" / "X.md", {"type": MEMBER})
         result = _cli("resolve", "--artifact", str(art))
         assert result.returncode == 0, result.stderr
         assert result.stdout == "TYPE RESOLVED: initiative-rhaistrat (frontmatter type)\n"
@@ -2578,6 +2624,9 @@ class TestResolveCli:
         assert result.returncode == 0
         for option in (
             "--type",
+            "--project",
+            "--parent",
+            "--jql",
             "--batch",
             "--artifact",
             "--headless",
@@ -2790,17 +2839,17 @@ class TestReadBatch:
         items = [{"prompt": "x"}, "RHAISTRAT-1", {"prompt": "y", "type": "rfe"}]
         batch = _write_yaml(tmp_path / "b.yaml", items)
         # The per-item type key is NOT read_batch's business (resolve rejects it, D2).
-        assert read_batch(batch) == (None, items)
-        assert read_batch(str(batch)) == (None, items)
+        assert read_batch(batch) == (None, None, items)
+        assert read_batch(str(batch)) == (None, None, items)
 
     def test_mapping_form_returns_the_stripped_type_and_its_items(self, tmp_path):
         data = {"type": " initiative ", "items": [{"prompt": "x"}, "RFE-1"]}
         batch = _write_yaml(tmp_path / "b.yaml", data)
-        assert read_batch(batch) == ("initiative", [{"prompt": "x"}, "RFE-1"])
+        assert read_batch(batch) == ("initiative", None, [{"prompt": "x"}, "RFE-1"])
 
     def test_mapping_form_may_be_empty_and_its_type_is_not_validated_here(self, tmp_path):
         batch = _write_yaml(tmp_path / "b.yaml", {"type": "epic", "items": []})
-        assert read_batch(batch) == ("epic", [])
+        assert read_batch(batch) == ("epic", None, [])
         with pytest.raises(ResolveError, match="unknown type 'epic'"):
             resolve(_shipped(), batch=batch, env={})
 
@@ -2816,8 +2865,8 @@ class TestReadBatch:
             ("type: ''\nitems: []\n", "'type' must be a non-empty string"),
             (
                 "type: rfe\nitems: []\nextra: 1\n",
-                "the mapping form takes exactly the keys 'type' and 'items'; unexpected "
-                "key\\(s\\): extra",
+                "the mapping form takes the keys 'type' and 'items' \\(and optionally "
+                "'project'\\); unexpected key\\(s\\): extra",
             ),
             ("- [unclosed\n", "invalid YAML in batch file"),
         ],
@@ -2837,7 +2886,10 @@ class TestReadBatch:
         batch = _write_yaml(
             tmp_path / "b.yaml", {"type": "rfe", "items": [{"prompt": "x"}], "labels": ["a"]}
         )
-        match = "exactly the keys 'type' and 'items'; unexpected key\\(s\\): labels"
+        match = (
+            "takes the keys 'type' and 'items' \\(and optionally 'project'\\); unexpected "
+            "key\\(s\\): labels"
+        )
         with pytest.raises(ResolveError, match=match):
             resolve(_shipped(), batch=batch, env={})
         result = _cli("resolve", "--batch", str(batch))
@@ -3230,9 +3282,9 @@ class TestLaunchVars:
         assert init["DIMENSION_ALIGNMENT_BLOCKING"] == "false"
         # AISDLC-851: the typed prose names the tracker project and the parent-key prefix through
         # the launch block instead of a project literal, so a type family's files serve every
-        # member. Both are descriptor values (never the binding overlay), like KEY_PREFIX;
-        # PARENT_KEY_PREFIX is the alignment condition's prefix family, empty like PARENT_FIELD
-        # for a type without the condition.
+        # member. PROJECT is the effective project (AISDLC-947) — the descriptor's here, as
+        # `_shipped()` has an empty env; PARENT_KEY_PREFIX stays the descriptor's, like
+        # KEY_PREFIX — the alignment condition's prefix family, empty like PARENT_FIELD.
         assert rfe["PROJECT"] == "RHAIRFE" and rfe["PARENT_KEY_PREFIX"] == ""
         assert init["PROJECT"] == "RHAISTRAT" and init["PARENT_KEY_PREFIX"] == "RHAISTRAT-"
         assert rfe["RUN_REPORT"] == "artifacts/auto-fix-runs/<timestamp>.yaml"

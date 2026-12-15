@@ -55,9 +55,9 @@ design-proposals/work-item-types-unified.md §3.3:
       every type's pattern first, so such an id would be routed to the other type);
       every descriptor with an external pipeline.rubric.repo names ONE repository
       (compared as the canonical owner/repo, whatever the spelling) and pins the
-      same pipeline.rubric.ref — the bootstrap keeps ONE checkout, cloned from the
-      descriptor's repo at that ref, so a second repository or a second pin
-      cannot be honoured
+      same pipeline.rubric.ref — the bootstrap vendors ONE rubric tree, fetched
+      from the descriptor's repo at that ref, so a second repository or a second
+      pin cannot be honoured
     * a binding the registry refuses to compute (a malformed identity block, an
       invalid or D13-inconsistent RFE_CREATOR_BINDING_* override) is a finding
       for that type, never a traceback
@@ -167,6 +167,9 @@ DEFAULT_ASSESS_DIR = Path(".context") / "assess-rfe"
 # checks it out and verifies the checkout (ASSESS_RFE_REF overrides). Matched with
 # fullmatch so a trailing newline (which `$` alone tolerates) is rejected.
 RUBRIC_REF_RE = re.compile(r"^[0-9a-f]{7,40}$")
+# The owning org: the telemetry bundler's exact grammar (a value outside it is written to
+# usage.json as null). fullmatch, so a trailing newline the schema's re.search lets through fails.
+ORG_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 # Cross rule 6 keys descriptors by repository identity, not by the spelling the schema
 # accepts: `owner/repo`, `https://github.com/owner/repo[.git][/]`, and for robustness the
 # `git@github.com:owner/repo.git` / `ssh://git@github.com/...` forms.
@@ -851,6 +854,28 @@ def kind_messages(desc):
     ]
 
 
+def org_messages(desc):
+    """Every concrete type declares its owning org (``org``, e.g. ``rhai``), after the family
+    merge: the pipelines' telemetry bundler records it as ``usage.json`` ``org``, so cost
+    dashboards can tell one org's types from another's. A member inherits its family's value;
+    a family may leave it to its members (``family_findings`` does not run this rule). The
+    value must also match ``ORG_RE``, the bundler's grammar, checked here as well as by the
+    schema so the dependency-free ``--verify`` path (no jsonschema) refuses a malformed org."""
+    org = _opt(desc, "org")
+    if org is None:
+        return [
+            f"org is required on concrete type {desc.name!r}: declare the owning org (e.g. "
+            "org: rhai) in its type.yaml, or in its family's; the telemetry bundler records it "
+            "as usage.json org"
+        ]
+    if isinstance(org, str) and ORG_RE.fullmatch(org):
+        return []
+    return [
+        f"org must match {ORG_RE.pattern} (a lowercase identifier of at most 64 characters, "
+        f"the telemetry bundler's grammar) on type {desc.name!r}, got {org!r}"
+    ]
+
+
 def build_error_stub(desc, phase=ERROR_STUB_PHASE):
     """The frontmatter verify_phase.py:105-127 writes for an id whose agent produced
     nothing — built from the descriptor instead of verify_phase._TYPE_CONFIG.
@@ -1050,6 +1075,7 @@ def per_type_findings(
         messages.append(f"type field {declared!r} does not match the directory name {desc.name!r}")
     rules = [
         ("kind", lambda: kind_messages(desc)),
+        ("org", lambda: org_messages(desc)),
         ("file references", lambda: path_messages(desc, repo_root, eval_gate=eval_gate)),
         ("stage skills", lambda: stage_skill_messages(desc, repo_root)),
         ("typed prompts", lambda: typed_prompt_messages(desc, repo_root)),
@@ -1495,19 +1521,19 @@ def cross_type_findings(registry, env):
                     [name_a, name_b],
                 )
 
-    # (6) ONE external rubric checkout: bootstrap.sh clones the
-    #     descriptor's pipeline.rubric.repo into ONE fixed dir, .context/assess-rfe,
-    #     and checks out ONE pipeline.rubric.ref. So (6a) every descriptor with an
+    # (6) ONE external rubric tree: bootstrap.sh fetches the descriptor's
+    #     pipeline.rubric.repo at ONE pipeline.rubric.ref and vendors it into ONE
+    #     fixed dir, .context/assess-rfe. So (6a) every descriptor with an
     #     external rubric must name the same repository — a second external repo
     #     would validate and then load the other repo's rubric at the shared path
-    #     (CWE-345); it needs bootstrap support (a checkout per repo) first — and
+    #     (CWE-345); it needs bootstrap support (a fetch per repo) first — and
     #     (6b) descriptors sharing that repo must pin the same commit. Repositories
     #     are compared by canonical identity (canonical_rubric_repo), so
     #     `fullsend-ai/assess-rfe`, `https://github.com/fullsend-ai/assess-rfe`
     #     and `...assess-rfe.git` are one repo, and only the canonical key is ever
     #     printed (a URL's userinfo is dropped from it). Only well-formed refs take
     #     part in 6b (a malformed one is already a per-type finding); the D3
-    #     embedded rubric (repo: self) has no checkout and is outside both.
+    #     embedded rubric (repo: self) has no fetch and is outside both.
     repos_by_key = {}
     refs_by_repo = {}
     for name, desc in descs.items():
@@ -1525,9 +1551,9 @@ def cross_type_findings(registry, env):
         )
         cross(
             f"external rubric repositories differ across types: {detail} — "
-            "bootstrap.sh keeps one checkout (.context/assess-rfe), cloned from "
+            "bootstrap.sh vendors one rubric tree (.context/assess-rfe), fetched from "
             "the descriptor's pipeline.rubric.repo, so a second external rubric repository "
-            "needs bootstrap support (a checkout per repository) before a descriptor may "
+            "needs bootstrap support (a fetch per repository) before a descriptor may "
             "name it",
             [n for names in repos_by_key.values() for n in names],
         )
@@ -1537,7 +1563,7 @@ def cross_type_findings(registry, env):
         detail = "; ".join(f"{ref} ({_fmt_types(names)})" for ref, names in sorted(by_ref.items()))
         cross(
             f"pipeline.rubric.ref differs across the types sharing rubric repo {repo!r}: "
-            f"{detail} — bootstrap.sh keeps one checkout per repo and can honour "
+            f"{detail} — bootstrap.sh vendors one rubric tree per repo and can honour "
             "one pin",
             [n for names in by_ref.values() for n in names],
         )

@@ -1,7 +1,7 @@
 # types/initiative/type.yaml — the Initiative TYPE FAMILY (abstract: true; design §3.2.2, AISDLC-851): the
 # judgement, labels, prompts, dimensions, rubric pin, prefixes and eval identity its members share. Never
 # enumerated, bound or run: `python3 scripts/type_registry.py list` names the members only, and
-# `initiative` as a `--type` (or a stored `type:`) is the family alias, answered by its sole member
+# `initiative` as a `--type` is the family alias, answered by its sole member
 # `initiative-rhaistrat` (types/initiative-rhaistrat/type.yaml) through TypeRegistry.canonical while it is
 # the only one. Deliberately absent here, owned by each member (validate_types MEMBER_OWN_KEYS /
 # TRACKER_MEMBER_OWN_KEYS, plus what the project changes): identity.jira.{project,key_prefixes},
@@ -24,6 +24,7 @@ type: initiative
 abstract: true
 display: { entity: Initiative, entity_plural: Initiatives }   # split_submit.py:133-134 entity_name/_plural; generate_review_pdf.py:66-67
 kind: work-item                                         # RESERVED (design §3.2); v1 constant, no consumer. inputs/produces omitted = []
+org: rhai                                               # owning org (Red Hat AI); the telemetry bundler writes it as usage.json org; initiative-rhaistrat inherits it (merge_descriptor)
 
 classification:                                         # design §6 (AISDLC-189): read by the create body (stage 1, AISDLC-190) and the review launcher (stage 2, AISDLC-191), neither shipped yet; gate 1 checks the block (validate_types.classification_messages + cross rule 7)
   summary: A scoped body of work a team commits to deliver toward a strategic Outcome — its objective, the problem it answers and its boundaries, not one user-facing capability
@@ -50,8 +51,7 @@ identity:
   jira:
     issue_type: Initiative                              # submit.py:95; split_submit.py:130; sent BY NAME jira_utils.py:175 (id 10103 in AGENTS.md:129 is unused)
     split_link_type: "Work item split"                  # split_submit.py:210,:410,:497,:610,:685,:716 (shared with rfe)
-    state_map:
-      approved: Approved                                # submit.py:987 (shared); emulator RHAISTRAT workflow patched in tests/conftest.py. RHAISTRAT's Initiative workflow has no Approved status (New, Backlog, Refinement, To Do, In Progress, Review, Release Pending, Closed), so the live transition is skipped until AISDLC-206 names a target
+    state_map:                                          # no `approved`, by design (AISDLC-206): an Initiative that passes is recorded as labels (rubric_pass, feasibility, alignment), never a transition — the next station keys off the labels; an [Initiative Creator] comment reports removed context or a needs-attention hold, not the pass. submit.py refuses --auto-approve for the family before any Jira call
       close_superseded: { transition: Closed, resolution: Obsolete }   # split_submit.py:820 (target status name .lower()=="closed"), :837 resolution (shared)
 
 index: { enabled: false }                               # submit.py:126 has_index; split_submit.py:145 do_rebuild_index; no initiative index file exists

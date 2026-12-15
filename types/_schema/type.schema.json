@@ -55,6 +55,11 @@
       "default": "work-item",
       "description": "RESERVED. Pipeline kind, selects the engine's phase table. v1's engine accepts only work-item (the review/split graph rfe and initiative share); strategy and decomposition are recorded for the sibling pipelines (strat-creator, epic-creator) so their descriptors need no migration. No consumer in rfe-creator."
     },
+    "org": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "description": "The org that owns this type (e.g. rhai, Red Hat AI). The pipelines' telemetry bundler records it as usage.json org, so cost dashboards can split one org's types from another's. Optional in the schema (a family may leave it to its members); gate 1 (validate_types.org_messages) requires it on every concrete type after the family merge, and a member inherits its family's value. At most 64 characters, the telemetry bundler's own grammar (^[a-z][a-z0-9-]{0,63}$): a longer value would be recorded as null."
+    },
     "inputs": {
       "type": "array",
       "default": [],
@@ -233,7 +238,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "approved": { "type": "string", "minLength": 1, "description": "Target status name for the approve policy (matched case-insensitively by jira_utils.transition_issue)." },
+            "approved": { "type": "string", "minLength": 1, "description": "Target status name for the approve policy (matched case-insensitively by jira_utils.transition_issue). Optional: a type that never approves omits it and is label-only — a passing item gets its labels, never a transition, and submit.py refuses --auto-approve for the type before any Jira call (the Initiative family, AISDLC-206)." },
             "close_superseded": { "$ref": "#/$defs/jira_transition", "description": "How a split parent is closed once its children exist. `transition` is the TARGET STATUS NAME matched case-insensitively; closure is skipped with a warning when the workflow has no such transition." },
             "close_duplicate": { "$ref": "#/$defs/jira_transition", "description": "RESERVED (PR #133)." },
             "ready": { "type": "string", "minLength": 1, "description": "RESERVED. Optional on-deck state a passing item is moved to (design section 3.4 workflow-states note)." }

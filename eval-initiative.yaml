@@ -465,7 +465,7 @@ judges:
               continue
           if not isinstance(fm, dict):
               continue
-          item_id = fm.get("rfe_id") or fm.get("initiative_id")
+          item_id = fm.get("initiative_id")
           # A malformed id (list/dict) is truthy but unhashable; require a real
           # string so cycles.get(item_id) below cannot raise and silently drop
           # the case from the 1.0 gate.
@@ -871,7 +871,7 @@ judges:
           fm, body = split_front(content)
           if fm is None:
               continue
-          item_id = fm.get("rfe_id") or fm.get("initiative_id")
+          item_id = fm.get("initiative_id")
           # Require a real string id so the dict lookups below cannot raise.
           if not isinstance(item_id, str) or not item_id:
               continue
@@ -1210,7 +1210,10 @@ judges:
       Verify that every feasibility review was grounded in architecture
       context. Primary evidence is behavioral: the subagent transcript that
       wrote each feasibility file must show a successful Read/Grep/Glob of
-      .context/architecture-context. Prose matching ("architecture context
+      .context/architecture-context, or a Bash command that reads it (sed,
+      cat, grep, ls) and returns 200 characters or more: Opus 5.5 reads the
+      docs through Bash where Opus 4.6 used Read, and the judge measures
+      grounding, not the tool. Prose matching ("architecture context
       was not available") is only a fallback for runs without transcript
       capture — it both false-positives (an agent borrowing the phrase for
       an unrelated note, e.g. a missing comments file) and false-negatives
@@ -1229,6 +1232,21 @@ judges:
           r'architecture context was not available|no architecture context was available',
           re.IGNORECASE
       )
+      READERS = ("cat", "sed", "head", "tail", "grep", "egrep", "fgrep", "awk", "rg", "less", "more")
+      def _bash_reads_docs(cmd):
+          # Segments of one shell command; a cd into the docs directory makes the
+          # later segments relative to it.
+          in_docs = False
+          for seg in re.split(r"\|\||&&|;|\|", cmd):
+              words = seg.strip().lstrip("(").split()
+              if not words:
+                  continue
+              if words[0] == "cd":
+                  in_docs = bool(docs_dir.search(seg))
+                  continue
+              if words[0] in READERS and (in_docs or docs_dir.search(seg)):
+                  return True
+          return False
       not_relevant_pattern = re.compile(
           'architecture context (was |is )?(not |un)relevant|no relevant architecture context|outside the scope of.*architecture context',
           re.IGNORECASE
@@ -1275,9 +1293,21 @@ judges:
                           for base in mentioned:
                               if base in tool_input:
                                   wrote.add(base)
-                      if (b.get("name") in ("Read", "Grep", "Glob")
-                              and docs_dir.search(tool_input)):
+                      # Bash counts when a reading command (cat, sed, head, tail,
+                      # grep, awk, rg) names the docs directory, or runs after a cd
+                      # into it in the same command, and the result is 200+ chars:
+                      # Opus 5.5 reads the docs with sed/grep where Opus 4.6 used
+                      # Read (#356). Only the command field is inspected, so a
+                      # mention in the tool description, an existence check or a
+                      # listing (ls, find, test) earns nothing.
+                      name = b.get("name")
+                      if name in ("Read", "Grep", "Glob") and docs_dir.search(tool_input):
                           pending[b.get("id")] = True
+                      elif name == "Bash":
+                          raw_input = b.get("input")
+                          cmd = raw_input.get("command") if isinstance(raw_input, dict) else None
+                          if isinstance(cmd, str) and _bash_reads_docs(cmd):
+                              pending[b.get("id")] = True
                   elif (b.get("type") == "tool_result"
                           and b.get("tool_use_id") in pending):
                       pending.pop(b.get("tool_use_id"))

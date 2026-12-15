@@ -57,6 +57,10 @@ env:
     JIRA_USER: "eval"
     # Exported by the eval runner; the base pins a literal.
     CLAUDE_CODE_SUBAGENT_MODEL: "${AGENT_EVAL_SUBAGENT_MODEL}"
+    # Without it a launch that names a model (rfe-review's `model: opus`) beats
+    # CLAUDE_CODE_SUBAGENT_MODEL, so a run of another family left those agents on
+    # Opus. Claude Code >= 2.1.257. Eval only: production keeps its launches' models.
+    CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1"
   runner:
     # Literals, so a host without Jira credentials passes env validation.
     JIRA_SERVER: "https://redhat.atlassian.net"
@@ -70,3 +74,13 @@ openshell:
 providers:
   # Replaces the production provider (name: jira) with a literal credential.
   - rfe-creator/jira-provider-eval.yaml
+
+# The eval mounts the raw service-account key as the sandbox's Vertex credential.
+# fullsend >= 0.57.0 (#9508) refuses durable credential host files without this
+# opt-in; it lives here, not in the base, so ordinary runs keep the gate. The
+# entry replaces the base entry of the same dest (the harness-reference's
+# opt-in-a-base-mount rule), keeping its other fields.
+host_files:
+  - src: ${GOOGLE_APPLICATION_CREDENTIALS}
+    dest: /tmp/.gcp-credentials.json
+    allow_durable: true
