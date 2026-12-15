@@ -2,6 +2,8 @@
 
 Inputs: read the feasibility file at `{FEASIBILITY_PATH}` — the technical feasibility analysis; the review's Feasibility section and its `feasibility` frontmatter field come from it.
 
+Decide the filing first, before the recommendation list below and before `right_sized` turns into a `split`. State what the task text names on three facts: the teams or workload owners that own or share the work, the time span it runs over (quarters, a year, a target quarter), and the Outcome or strategic theme it rolls up to, also when the text gives it as the business justification ("required to deliver the X outcome"). The feasibility file's **Programme signals** line reports them, and the review's Technical Feasibility section carries that line; check it against the task text and add what it missed (the facts stand on the task text alone when the line is missing). Then decide reclassify-versus-split from those facts by the misfiled-item paragraph below: when they make the text another type, the recommendation is `reclassify` and the list is not consulted. Only once the three facts have been read and do not make the text another type does the list decide, `split` included; one team, one release and no Outcome beyond the customer need leaves the list to decide as written.
+
 Determine recommendation:
 - submit: RFE passes (7+ with no zeros)
 - revise: RFE fails but can be improved

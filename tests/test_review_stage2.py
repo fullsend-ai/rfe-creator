@@ -224,6 +224,45 @@ class TestReviewPromptStageTwo:
         # a split on a programme is the misfiled case: reclassify, not a split
         assert "a split on a programme is this case, not a split" in rfe_paragraph
 
+    def test_the_filing_is_decided_before_the_recommendation(self):
+        """#363: the misfiled check came after the recommendation list, so a reviewer that read
+        a programme's capabilities as independent deliverables had written `split` before it
+        thought of the other type. The filing is now an explicit first step resting on three
+        facts the feasibility dimension reports in a line of its own."""
+        for family in ("rfe", "initiative"):
+            rules = (TYPES_ROOT / family / "prompts" / "review-rules.md").read_text()
+            step = "Decide the filing first, before the recommendation list below"
+            assert step in rules, family
+            assert rules.index(step) < rules.index("Determine recommendation:"), family
+            [paragraph] = [ln for ln in rules.splitlines() if ln.startswith(step)]
+            assert "The feasibility file's **Programme signals** line reports them" in paragraph
+            assert "the recommendation is `reclassify` and the list is not consulted" in paragraph
+            assert "the facts stand on the task text alone when the line is missing" in paragraph
+            for fact in ("teams", "time span", "Outcome or strategic theme"):
+                assert fact in paragraph, (family, fact)
+
+            feasibility = (TYPES_ROOT / family / "dimensions" / "feasibility.md").read_text()
+            assert "the **Programme signals** line of your output" in feasibility, family
+            assert "Report, do not judge the filing" in feasibility, family
+            # the output line sits next to the Title line, with "none" for an absent fact
+            lines = feasibility.splitlines()
+            title = next(i for i, ln in enumerate(lines) if ln.startswith("**Title**:"))
+            assert lines[title + 1].startswith("**Programme signals**:"), family
+            assert "<the teams named / none>" in lines[title + 1], family
+        rfe_rules = (TYPES_ROOT / "rfe" / "prompts" / "review-rules.md").read_text()
+        assert "before `right_sized` turns into a `split`" in rfe_rules
+
+    def test_the_rfe_draft_keeps_the_requesters_horizon_teams_and_outcome(self):
+        """#363: headless creates dropped or rephrased the time span, teams and Outcome the
+        requester named, so what reached the reviewer varied with the draft."""
+        text = (TYPES_ROOT / "rfe" / "prompts" / "create-guidance.md").read_text()
+        rule = "**Keep the requester's horizon, teams and Outcome as stated.**"
+        writing = text.split("## Writing rules", 1)[1].split("## What NOT to do", 1)[0]
+        assert rule in writing
+        assert "They are WHY material, not implementation phases or affected components" in text
+        dont = text.split("## What NOT to do", 1)[1]
+        assert "A time span, teams or an Outcome the requester names are not among them" in dont
+
 
 class TestContract:
     def test_the_source_enum_and_the_run_report_fields(self):

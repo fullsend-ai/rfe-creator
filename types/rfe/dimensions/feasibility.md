@@ -14,6 +14,7 @@ Assess:
 4. **Is the scope realistic?** Could this reasonably be delivered as a single strategy feature, or does it imply a much larger effort than described?
 5. **Are there hidden complexities?** Things the PM may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications?
 6. **Does the title describe the body?** The task file starts with the title line. Compare it to what the body asks for before you assess anything else: a title copied from another ticket, a stale or placeholder title, or one that names different work than the body (a bug-fix title over a capability request) is a defect in its own right. Say so in the **Title** line of your output and name both the title and the work the body describes; otherwise write that the title describes the body.
+7. **What teams, time span and Outcome does the text name?** Read the whole body for three facts before you assess scope: the teams or workload owners that own or share the work, the time span it runs over (quarters, a year, a target quarter), and the Outcome or strategic theme it rolls up to, also when it is given as the business justification ("required to deliver the X outcome"). Report them as the text states them in the **Programme signals** line of your output, or "none" for each the text does not name. Report, do not judge the filing: the review decides whether the item is another type from these facts.
 
 ## Architecture Context
 
@@ -55,6 +56,7 @@ Write your assessment to `artifacts/rfe-reviews/{ID}-feasibility.md` where `{ID}
 ```
 ### RFE-NNN: <title>
 **Title**: <describes the body / does not describe the body: <the title names X, the body asks for Y>>
+**Programme signals**: <teams: <the teams named / none>; time span: <as stated / none>; Outcome or strategic theme: <as stated / none>>
 **Feasibility**: <feasible / infeasible / indeterminate>
 **Strategy considerations**: <none / list of items for /strat.refine>
 **Blockers**: <none / list>

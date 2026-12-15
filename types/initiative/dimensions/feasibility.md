@@ -14,6 +14,7 @@ Assess:
 4. **Are the dependencies realistic?** Are the stated cross-team dependencies accurate and on track? Are there unstated dependencies that could block progress? Are prerequisite efforts (upstream KEPs, library releases, infrastructure changes) actually likely to land in time?
 5. **Are there hidden complexities?** Things the initiative author may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications, operational concerns not captured in scope.
 6. **Does the title describe the body?** The task file starts with the title line. Compare it to what the body asks for before you assess anything else: a title copied from another ticket, a stale or placeholder title, or one that names different work than the body (a chore title over a programme, or the reverse) is a defect in its own right. Say so in the **Title** line of your output and name both the title and the work the body describes; otherwise write that the title describes the body.
+7. **What teams, time span and Outcome does the text name?** Read the whole body for three facts before you assess scope: the teams that own or share the work, the time span it runs over (quarters, a year, a single release), and the Outcome or strategic theme it rolls up to. Report them as the text states them in the **Programme signals** line of your output, or "none" for each the text does not name. Report, do not judge the filing: the review decides whether the item is another type from these facts.
 
 ## Architecture Context
 
@@ -55,6 +56,7 @@ Write your assessment to `{REVIEWS_DIR}/{ID}-feasibility.md` where `{ID}` is exa
 ```
 ### {ID}: <title>
 **Title**: <describes the body / does not describe the body: <the title names X, the body asks for Y>>
+**Programme signals**: <teams: <the teams named / none>; time span: <as stated / none>; Outcome or strategic theme: <as stated / none>>
 **Feasibility**: <feasible / infeasible / indeterminate>
 **Execution considerations**: <none / list>
 **Blockers**: <none / list>

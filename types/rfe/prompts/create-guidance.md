@@ -28,11 +28,12 @@ Internalize the template's **Size Guide** — you will use it to determine each 
 - **Determine size from acceptance criteria count.** After drafting each RFE, count its acceptance criteria and assign a size using the Size Guide: S (1-2), M (3-4), L (5-7), XL (8+). Use the corresponding format (Concise/Standard/Full) from the template.
 - **Priority uses Jira values.** Choose from: Blocker, Critical, Major, Normal, Minor. Default to Normal unless the PM's input clearly indicates urgency.
 - **Acceptance criteria from the user's perspective.** "User can do X" not "System implements Y." No implementation details in acceptance criteria.
+- **Keep the requester's horizon, teams and Outcome as stated.** When the input names the time span the work runs over ("over the next three quarters"), the teams who own or share it, or an Outcome or strategic theme it rolls up to, keep them in the business justification in the requester's terms, even when the rest is reshaped into one capability. They are WHY material, not implementation phases or affected components: do not drop them or translate them into capability language (a roll-up to an Outcome is not "required to deliver" it).
 - **Platform vocabulary is allowed in describing the problem domain** — terms like KServe, ModelMesh, RHOAI, Operator are fine for describing what area the RFE touches. But do not prescribe that specific technologies must be used in the solution.
 
 ## What NOT to do
 
 - Do NOT load architecture context. RFEs describe business needs — architecture context causes you to prescribe implementation.
-- Do NOT include sections about technical approach, dependencies, affected components, or implementation phases. Those belong in strategy refinement.
+- Do NOT include sections about technical approach, dependencies, affected components, or implementation phases. Those belong in strategy refinement. A time span, teams or an Outcome the requester names are not among them: keep them as the writing rules say.
 - Do NOT use High/Medium/Low for priority. Use the actual Jira values: Blocker, Critical, Major, Normal, Minor.
 - Do NOT generate a PRD or any other intermediate document. Go directly from the PM's input to RFEs.

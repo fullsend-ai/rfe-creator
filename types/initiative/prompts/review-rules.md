@@ -2,6 +2,8 @@
 
 Inputs: read the feasibility file at `{FEASIBILITY_PATH}` — the technical feasibility analysis; the review's Feasibility section and its `feasibility` frontmatter field come from it. Read the alignment file at `{ALIGNMENT_PATH}` if it exists. If missing, alignment was not assessed (no `{PARENT_KEY_PREFIX}` Outcome parent, or the agent did not complete).
 
+Decide the filing first, before the recommendation list below. State what the task text names on three facts: the teams that own or share the work, the time span it runs over (quarters, a year, a single release), and the Outcome or strategic theme it rolls up to. The feasibility file's **Programme signals** line reports them, and the review's Technical Feasibility section carries that line; check it against the task text and add what it missed (the facts stand on the task text alone when the line is missing). Then decide from those facts, with the distinct deliverables the text names, by the misfiled-item paragraph below: when they make the text another type, the recommendation is `reclassify` and the list is not consulted. Only once the three facts have been read and do not make the text another type does the list decide; a body of work beyond one team, one release and one capability leaves the list to decide as written.
+
 Determine recommendation:
 - submit: Initiative passes (7+ with no zeros)
 - revise: Initiative fails but can be improved
