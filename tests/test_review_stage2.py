@@ -372,3 +372,5 @@ class TestScaleBeforeTheRecommendation:
     def test_create_keeps_the_requesters_scale(self, name):
         text = (TYPES_ROOT / name / "prompts" / "create-guidance.md").read_text()
         assert "**Keep the requester's scale as stated.**" in text
+        # the 2026-12-15 claude-opus-4-6 full run retitled case-029 against the input's own words
+        assert "**What the requester asks to keep verbatim stays verbatim.**" in text
