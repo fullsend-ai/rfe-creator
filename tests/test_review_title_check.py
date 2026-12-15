@@ -72,9 +72,15 @@ def test_an_agent_sourced_title_flag_is_never_cleared_after_a_revision():
         "needs_attention": True,
         "needs_attention_reason": "title does not describe the body",
         "needs_attention_source": "agent",
+        "needs_attention_dimension": "open_to_how",
         "auto_revised": True,
         "pass": True,
         "feasibility": "feasible",
         "scores": {"what": 2, "why": 2, "open_to_how": 2, "not_a_task": 2, "right_sized": 2},
     }
+    # Positive control: the same data with a feasibility source is cleared, so the source
+    # alone decides the outcome below.
+    assert check_revised.feasibility_flag_addressed(
+        {**data, "needs_attention_source": "feasibility"}, fields, True
+    )
     assert not check_revised.feasibility_flag_addressed(data, fields, True)
