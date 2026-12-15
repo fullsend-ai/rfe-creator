@@ -64,6 +64,16 @@ on:
         description: "Quick mode: 2 cases only (~$5 vs ~$50)"
         type: boolean
         default: false
+      # Free text, forwarded as is: rfe-creator-eval resolves each item against
+      # the dataset (a case directory name or a prefix of exactly one) and stops
+      # before any spend when one matches none or several. Blank runs the
+      # dataset, or its first two cases with quick mode; with quick mode set,
+      # the named cases replace the first two and run under the quick caps.
+      cases:
+        description: "Only these cases, comma or space separated (e.g. case-027,case-029): directory names under eval/dataset/cases or prefixes of exactly one; blank: all"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -156,6 +166,7 @@ jobs:
           EVAL_MODEL: ${{ inputs.model }}
           EVAL_EFFORT: ${{ inputs.effort }}
           QUICK_MODE: ${{ inputs.quick_mode }}
+          EVAL_CASES: ${{ inputs.cases }}
         run: |
           curl --fail-with-body \
             --request POST \
@@ -170,4 +181,5 @@ jobs:
             --form-string "variables[SUBAGENT_MODEL]=${EVAL_MODEL}" \
             --form-string "variables[EFFORT]=${EVAL_EFFORT}" \
             --form-string "variables[QUICK_MODE]=${QUICK_MODE}" \
+            --form-string "variables[EVAL_CASES]=${EVAL_CASES}" \
             "${GITLAB_TRIGGER_URL}"

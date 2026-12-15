@@ -1033,7 +1033,7 @@ class TestEvalWorkflow:
         text = _read(".github/workflows/rfe-creator-eval.yml")
         wf = yaml.safe_load(text)
         inputs = wf[True]["workflow_dispatch"]["inputs"]
-        for name in ("model", "effort"):
+        for name in ("model", "effort", "cases"):
             assert inputs[name]["type"] == "string"
             # Blank defers to the eval config: no default pinned here to drift from it.
             assert inputs[name]["required"] is False
