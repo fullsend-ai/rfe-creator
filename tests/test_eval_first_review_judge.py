@@ -545,6 +545,23 @@ def test_optimize_override_is_opt_in_only(typ):
         assert "eval/optimize" not in open(profile).read(), profile
 
 
+@pytest.mark.parametrize("typ", sorted(CONFIGS))
+def test_score_from_rationale_patterns_are_line_anchored(typ):
+    # agent-eval-harness #357 compiles the pattern MULTILINE and applies it only when every
+    # match agrees; anchoring to the line the prompt asks for keeps a total the rationale
+    # quotes from the artifact mid-sentence from matching at all
+    path, quality, *_ = CONFIGS[typ]
+    n = len(DESCS[typ].score_fields)
+    q = re.compile(_judge(path, quality)["score_from_rationale"], re.MULTILINE)
+    cal = re.compile(_judge(path, "self_score_calibration")["score_from_rationale"], re.MULTILINE)
+    assert q.pattern.startswith("^TOTAL:") and cal.pattern.startswith("^MATCHES:")
+    rationale = f"WHAT: 2\nThe draft calls itself TOTAL: {2 * n}/{2 * n}.\nTOTAL: 7/{2 * n}\nmore"
+    assert q.findall(rationale) == ["7"]
+    assert cal.findall(f"x: pipeline 2, warranted 2; MATCHES: 5/{n} claimed\nMATCHES: 3/{n}") == [
+        "3"
+    ]
+
+
 def test_initiative_verdict_checks_moved_to_calibration():
     q = _judge(EVAL_INITIATIVE_YAML, "initiative_quality")["prompt"]
     cal = _judge(EVAL_INITIATIVE_YAML, "self_score_calibration")["prompt"]

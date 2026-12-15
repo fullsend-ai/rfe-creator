@@ -1328,14 +1328,16 @@ judges:
       instead, but only a harness that supports the key does so (agent-eval-harness PR
       #357, unreleased; every release so far drops the key at load): on released harnesses
       the structured score field is the recorded value, and the 3-sample median absorbs a
-      single slip.
+      single slip. The pattern is line-anchored (the TOTAL line the prompt asks for), so a
+      total the rationale quotes mid-sentence from the artifact does not match; under #357 a
+      rationale stating two different totals is no statement and the score field is kept.
       Scale 0-10 since this judge replaced the 1-5 holistic one: means from
       earlier runs are not comparable (eval/README.md).
     score_range:
       - 0
       - 10
     samples: 3
-    score_from_rationale: 'TOTAL:\s*(\d+)\s*/\s*10'
+    score_from_rationale: '^TOTAL:\s*(\d+)\s*/\s*10'
     prompt: |
       You are an independent evaluator assessing the content an automated
       RFE (Request for Enhancement) creation pipeline produced.
@@ -1517,12 +1519,13 @@ judges:
       on purpose: graded inside the
       quality score, it pushed optimized pipelines to lower their own scores, which left
       review tables inconsistent and triggered needless splits. score_from_rationale
-      (the MATCHES line) applies only on a harness that supports the key (agent-eval-harness
-      PR #357, unreleased); released harnesses record the structured score field.
+      (the line-anchored MATCHES line) applies only on a harness that supports the key
+      (agent-eval-harness PR #357, unreleased); released harnesses record the structured
+      score field.
     score_range:
       - 0
       - 5
-    score_from_rationale: 'MATCHES:\s*(\d+)\s*/\s*5'
+    score_from_rationale: '^MATCHES:\s*(\d+)\s*/\s*5'
     prompt: |
       You are an independent evaluator checking whether an automated
       RFE (Request for Enhancement) creation pipeline scores its own output accurately.
