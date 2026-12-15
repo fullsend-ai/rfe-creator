@@ -119,7 +119,7 @@ asserts that every differing or one-sided leaf falls under one of these keys:
 Identical in both files — shared machinery, **not** extension points: `schema_version`, `kind`,
 `identity.tracker`, `identity.jira.{split_link_type,state_map.close_superseded}`,
 `companions.removed_context`, `schema.task.priority`, `pipeline.{stages,resplit,rubric.repo}`,
-`pipeline.context_sources[]` (name/bootstrap/required), and eight of the ten eval judge thresholds.
+`pipeline.context_sources[]` (name/bootstrap/required), and eleven of the thirteen eval judge thresholds.
 
 **`state_map.approved` and the label-only policy.** `approved` is the one transition a passing
 item can get, and it is optional: a type without it is label-only by design. `rfe` declares
