@@ -2255,6 +2255,44 @@ class TestBootstrapJqlBindingCheck:
         assert "Traceback" not in r.stderr
         assert sorted(os.listdir(tmp_path)) == []
 
+    @pytest.mark.parametrize("type_name", REG.names())
+    def test_hard_filter_carries_the_intake_status_clause(self, tmp_path, monkeypatch, type_name):
+        # The baseline is fetched through the same hard filter as snapshot_fetch's intake,
+        # status clause included (#358): rfe holds Stakeholder review / Approved unless the
+        # readmit label is set; a type declaring no excluded status gets no clause.
+        from datetime import datetime, timezone
+
+        import snapshot_fetch
+
+        self._hermetic(monkeypatch)
+        captured = {}
+
+        class _StopError(Exception):
+            pass
+
+        def capture(server, user, token, jql):
+            captured["jql"] = jql
+            raise _StopError
+
+        monkeypatch.setattr(bootstrap_snapshot, "require_env", lambda: ("http://x", "u", "t"))
+        monkeypatch.setattr(
+            bootstrap_snapshot,
+            "find_latest_run_timestamp",
+            lambda d: ("20260401-120000", datetime(2026, 4, 1, 12, tzinfo=timezone.utc)),
+        )
+        monkeypatch.setattr(bootstrap_snapshot, "fetch_all_issues", capture)
+        jql = REG.get(type_name).get("conventions.query_default")
+        monkeypatch.setattr(sys, "argv", self._argv(tmp_path, jql, type_name))
+        with pytest.raises(_StopError):
+            bootstrap_snapshot.main()
+        clause = snapshot_fetch.intake_status_clause(type_name)
+        assert captured["jql"].endswith("OR labels is EMPTY)" + clause)
+        if type_name == "rfe":
+            assert clause == (
+                ' AND (status not in ("Stakeholder review", "Approved") '
+                "OR labels = rfe-creator-readmit)"
+            )
+
     def test_production_jql_bootstraps_end_to_end(self, tmp_path, mock_jira):
         # The rfe query_default through the whole script against the mock Jira: the check adds
         # no line on the pass path and the snapshot is written as before.

@@ -1583,7 +1583,9 @@ class TestJqlBindingCheck:
             "Previous snapshot: none (first run)\n"
             "JQL=(project = RHAIRFE AND issuetype = 'Feature Request') AND statusCategory != Done "
             "AND (labels not in (rfe-creator-ignore, rfe-creator-split-quarantine) "
-            "OR labels is EMPTY)\n"
+            "OR labels is EMPTY) "
+            'AND (status not in ("Stakeholder review", "Approved") '
+            "OR labels = rfe-creator-readmit)\n"
             "Fetched 1 issues\n"
         )
         assert read_id_file(args.ids_file) == ["RHAIRFE-1"]
@@ -1696,17 +1698,83 @@ class TestHardFilterJqlWrapperIsByteStable:
         return captured["jql"]
 
     def test_rfe(self, tmp_path, monkeypatch):
+        # The label wrapper is byte-stable; the status clause (#358) follows it.
         assert self._captured_jql(tmp_path, monkeypatch, "rfe", "project = RHAIRFE") == (
             "(project = RHAIRFE) AND statusCategory != Done "
             "AND (labels not in (rfe-creator-ignore, rfe-creator-split-quarantine) "
-            "OR labels is EMPTY)"
+            "OR labels is EMPTY) "
+            'AND (status not in ("Stakeholder review", "Approved") '
+            "OR labels = rfe-creator-readmit)"
         )
 
     def test_initiative(self, tmp_path, monkeypatch):
+        # The Initiative family declares no intake_excluded_statuses: unchanged.
         assert self._captured_jql(tmp_path, monkeypatch, MEMBER, "project = RHAISTRAT") == (
             "(project = RHAISTRAT) AND statusCategory != Done "
             "AND (labels not in (initiative-ignore, initiative-split-quarantine) "
             "OR labels is EMPTY)"
+        )
+
+
+class _StubDescriptor:
+    def __init__(self, statuses, labels):
+        self._statuses = statuses
+        self.labels = labels
+
+    def get(self, dotted, default=None):
+        assert dotted == "snapshot.intake_excluded_statuses"
+        return default if self._statuses is None else self._statuses
+
+
+class _StubRegistry:
+    def __init__(self, desc):
+        self._desc = desc
+
+    def get(self, name):
+        return self._desc
+
+
+class TestIntakeStatusClause:
+    """A status a person advanced the item to is not intake unless the item carries the readmit
+    label (#358: RHAIRFE-4063 sat in Stakeholder review and was split and closed)."""
+
+    def test_rfe_excludes_stakeholder_review_and_approved_unless_readmitted(self):
+        desc = REG.get("rfe")
+        assert desc.get("snapshot.intake_excluded_statuses") == [
+            "Stakeholder review",
+            "Approved",
+        ]
+        assert desc.labels["readmit"] == "rfe-creator-readmit"
+        assert snapshot_fetch.intake_status_clause("rfe") == (
+            ' AND (status not in ("Stakeholder review", "Approved") '
+            "OR labels = rfe-creator-readmit)"
+        )
+
+    def test_new_is_still_intake(self):
+        # A reset to New is the owner asking for a re-review: never excluded.
+        clause = snapshot_fetch.intake_status_clause("rfe")
+        assert '"New"' not in clause
+
+    @pytest.mark.parametrize("type_name", [n for n in REG.names() if n != "rfe"])
+    def test_a_type_without_excluded_statuses_gets_no_clause(self, type_name):
+        assert REG.get(type_name).get("snapshot.intake_excluded_statuses", None) is None
+        assert snapshot_fetch.intake_status_clause(type_name) == ""
+
+    def test_without_a_readmit_label_the_statuses_are_excluded_outright(self, monkeypatch):
+        stub = _StubRegistry(_StubDescriptor(["Review"], {"ignore": "x-ignore"}))
+        monkeypatch.setattr(snapshot_fetch, "_TYPES", stub)
+        assert snapshot_fetch.intake_status_clause("any") == ' AND status not in ("Review")'
+
+    def test_an_empty_list_is_no_clause(self, monkeypatch):
+        stub = _StubRegistry(_StubDescriptor([], {"readmit": "x-readmit"}))
+        monkeypatch.setattr(snapshot_fetch, "_TYPES", stub)
+        assert snapshot_fetch.intake_status_clause("any") == ""
+
+    def test_status_names_are_quoted_and_escaped(self, monkeypatch):
+        stub = _StubRegistry(_StubDescriptor(['Say "hi"', "a\\b"], {"readmit": "x-readmit"}))
+        monkeypatch.setattr(snapshot_fetch, "_TYPES", stub)
+        assert snapshot_fetch.intake_status_clause("any") == (
+            ' AND (status not in ("Say \\"hi\\"", "a\\\\b") OR labels = x-readmit)'
         )
 
 

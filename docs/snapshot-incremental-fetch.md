@@ -32,6 +32,7 @@ filler within the limit.
 | `statusCategory != Done` | JQL | JQL | Closed issues never need processing |
 | `rfe-creator-ignore` | JQL | JQL | Permanent human override — never touch |
 | `rfe-creator-split-quarantine` | JQL | JQL | Split failed partway — parked until a human removes it (RHAIFIRST-570; see [split-quarantine.md](split-quarantine.md)) |
+| `status not in ("Stakeholder review", "Approved")` unless `rfe-creator-readmit` | Not filtered | JQL | A person advanced the item there — leave it alone; the readmit label re-admits it explicitly (RHAIRFE-4063, #358). Per type: `snapshot.intake_excluded_statuses` + `conventions.labels.readmit`; the Initiative family declares none |
 | `rfe-creator-autofix-rubric-pass` | JQL | Hash diff | If someone edits a passing RFE, we should see it |
 | `rfe-creator-needs-attention` | Not filtered | Hash diff | If a human resolves the flag and revises the description, we should re-evaluate |
 | `rfe-creator-feasibility-pass` | Not filtered | Hash diff | Informational verdict; description change triggers re-review and may flip the label |
@@ -347,12 +348,24 @@ desired processing outcome:
 (<user-jql>) AND statusCategory != Done
              AND (labels not in (rfe-creator-ignore, rfe-creator-split-quarantine)
                   OR labels is EMPTY)
+             AND (status not in ("Stakeholder review", "Approved")
+                  OR labels = rfe-creator-readmit)
 ```
 
 These filters are "hard" because an issue matching them should always be
 processed if its content has changed. Contrast with soft filters (e.g.
 `labels in (needs-tech-review)`) which control which issues are
 candidates but shouldn't affect change detection.
+
+The status clause comes from `snapshot_fetch.intake_status_clause`, which
+`bootstrap_snapshot.py` shares: the type's
+`snapshot.intake_excluded_statuses`, OR'ed with its
+`conventions.labels.readmit` when declared. A type without the list (the
+Initiative family) gets no status clause. An item a person moved to an
+excluded status is not fetched, so it keeps its snapshot entry inert
+(invariant 2). If the owner later resets it to New, the hash diff decides as
+usual. RHAIRFE-4063 (#358) was taken back, rewritten and moved to
+Stakeholder review, and the next run split and closed it.
 
 ## Bootstrap
 

@@ -79,6 +79,33 @@ SNAPSHOT_CONFIG = {
 _RFE_SNAPSHOT_PREFIX = _TYPES.get("rfe").get("snapshot.prefix")
 
 
+def _jql_string(value):
+    """``value`` as a double-quoted JQL string (status names carry spaces)."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def intake_status_clause(type_name):
+    """The status part of the intake hard filter for ``type_name``, appended to the JQL
+    wrapper by ``cmd_fetch`` and ``bootstrap_snapshot.main`` alike.
+
+    A status a person advanced the item to (``snapshot.intake_excluded_statuses``:
+    Stakeholder review, Approved for rfe) is not intake: an item an owner took back and moved
+    there was re-reviewed, split and closed by the next run (RHAIRFE-4063, #358). The
+    ``conventions.labels.readmit`` label, when the type declares it, re-admits one such item
+    explicitly. A type that declares no excluded status gets ``""``: its JQL is unchanged.
+    """
+    desc = _TYPES.get(type_name)
+    statuses = desc.get("snapshot.intake_excluded_statuses", None) or []
+    if not statuses:
+        return ""
+    held = ", ".join(_jql_string(s) for s in statuses)
+    readmit = desc.labels.get("readmit")
+    if readmit:
+        return f" AND (status not in ({held}) OR labels = {readmit})"
+    return f" AND status not in ({held})"
+
+
 # The positive `project` / `issuetype` clause parser lives in the registry (AISDLC-853: the
 # `jql project` rung of `type_registry.resolve` reads the same grammar) and every name is rebound
 # here, so the importers and the tests keep their spelling: the equality `<field> = X` and the
@@ -492,10 +519,13 @@ def cmd_fetch(args):
     # snapshot entry stays processed:false, so without the exclusion the
     # nightly would re-select it forever, and each retry can mint duplicate
     # children (RHAIFIRST-570). A human clears it by removing the label.
+    # A status a person advanced the item to is left alone unless it carries
+    # the readmit label (intake_status_clause; RHAIRFE-4063).
     excluded = f"{config['ignore_label']}, {config['quarantine_label']}"
     jql = (
         f"({args.jql}) AND statusCategory != Done "
         f"AND (labels not in ({excluded}) OR labels is EMPTY)"
+        f"{intake_status_clause(args.type)}"
     )
     print(f"JQL={jql}", file=sys.stderr)
 
