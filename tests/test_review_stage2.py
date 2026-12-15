@@ -313,14 +313,15 @@ class TestScaleBeforeTheRecommendation:
 
     LINE = (
         "**Scale**: teams <as named / none>; time span <as stated / none>; "
-        "Outcome or theme <as stated / none>"
+        "Outcome or theme <as stated / none>; "
+        "deliverables <the distinct pieces or workstreams named / one>"
     )
 
     @pytest.mark.parametrize("name", ["rfe", "initiative"])
     def test_feasibility_reports_the_scale_next_to_the_title(self, name):
         text = (TYPES_ROOT / name / "dimensions" / "feasibility.md").read_text()
         assert "**What scale does the text name?**" in text
-        assert "quote, do not infer" in text
+        assert "report, do not judge the filing, and quote rather than infer" in text
         title = text.index("**Title**: <describes the body")
         assert title < text.index(self.LINE) < title + 400
 
@@ -329,17 +330,27 @@ class TestScaleBeforeTheRecommendation:
         text = (TYPES_ROOT / name / "prompts" / "review-rules.md").read_text()
         first = text.index("Before the recommendation, settle the scale of the item")
         assert first < text.index("Determine recommendation:")
-        assert "decide `reclassify` from that first" in text
+        assert "with its exit for a filing a human confirmed" in text
+        assert "a feasibility file without that line does not settle it" in text
+        assert (
+            "Only once the facts have been read and do not make the text another type does "
+            "the list decide, `split` included" in text
+        )
         [paragraph] = [
             ln for ln in text.splitlines() if ln.startswith("A misfiled item (design §6 stage 2):")
         ]
         assert "feasibility file's **Scale** line" in paragraph
         assert "before the recommendation list above is applied" in paragraph
 
-    def test_an_rfe_split_never_answers_a_programme(self):
-        text = (TYPES_ROOT / "rfe" / "prompts" / "review-rules.md").read_text()
-        split = next(ln for ln in text.splitlines() if ln.startswith("- split:"))
-        assert "that is `reclassify`, whatever `right_sized` scored" in split
+    def test_the_split_bullets_are_untouched_and_the_door_is_decided_first(self):
+        # review on #364: the guard is the order of decisions, not a new condition on split
+        rfe = (TYPES_ROOT / "rfe" / "prompts" / "review-rules.md").read_text()
+        split = next(ln for ln in rfe.splitlines() if ln.startswith("- split:"))
+        assert split.endswith("Recommend revise instead.")
+        assert "not the answer to a programme" in rfe
+        init = (TYPES_ROOT / "initiative" / "prompts" / "review-rules.md").read_text()
+        assert "a parent Outcome the alignment file confirms counts as named" in init
+        assert "that is the split bullet's case, not this one" in init
 
     def test_the_agent_prompt_reads_the_scale_before_it_settles(self):
         [paragraph] = [
@@ -349,8 +360,13 @@ class TestScaleBeforeTheRecommendation:
         ]
         # generic surface: it names the rules' report of the scale, not a dimension file
         assert "the item's scale as the rules in `{RULES_PATH}` have it reported" in paragraph
-        assert "a `split` reached from the sizing score is never the answer" in paragraph
+        assert (
+            "`reclassify` displaces whatever the recommendation list would have given" in paragraph
+        )
+        assert "the list decides as written" in paragraph
+        # it renders for every type: no dimension file, and no veto on a type's own split rule
         assert "feasibility file" not in paragraph.lower()
+        assert "never the answer" not in paragraph
 
     @pytest.mark.parametrize("name", ["rfe", "initiative"])
     def test_create_keeps_the_requesters_scale(self, name):

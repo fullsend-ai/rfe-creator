@@ -14,7 +14,7 @@ Assess:
 4. **Is the scope realistic?** Could this reasonably be delivered as a single strategy feature, or does it imply a much larger effort than described?
 5. **Are there hidden complexities?** Things the PM may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications?
 6. **Does the title describe the body?** The task file starts with the title line. Compare it to what the body asks for before you assess anything else: a title copied from another ticket, a stale or placeholder title, or one that names different work than the body (a bug-fix title over a capability request) is a defect in its own right. Say so in the **Title** line of your output and name both the title and the work the body describes; otherwise write that the title describes the body.
-7. **What scale does the text name?** The teams, components or groups it says own or deliver pieces of the work; the time span it states (quarters, a year, a release); and the Outcome or strategic theme it says the work rolls up to. Report each in the **Scale** line as the text states it, or `none` when it names nothing of the kind — quote, do not infer: the review decides from that line whether the item is at the right door (one capability for one release is an RFE; several teams over several quarters under an Outcome is an Initiative filed as one), and a scale inferred from the size of the work would send a large RFE to the wrong door.
+7. **What scale does the text name?** The teams, components or groups it says own or deliver pieces of the work; the time span it states (quarters, a year, a release); the Outcome or strategic theme it says the work rolls up to or is required for; and the distinct deliverables or workstreams it names. Report each in the **Scale** line as the text states it, or `none` when it names nothing of the kind — report, do not judge the filing, and quote rather than infer: the review decides from that line whether the item is at the right door (one capability for one release is an RFE; several teams over several quarters under an Outcome is an Initiative filed as one), and a scale inferred from the size of the work would send a large RFE to the wrong door.
 
 ## Architecture Context
 
@@ -56,7 +56,7 @@ Write your assessment to `artifacts/rfe-reviews/{ID}-feasibility.md` where `{ID}
 ```
 ### RFE-NNN: <title>
 **Title**: <describes the body / does not describe the body: <the title names X, the body asks for Y>>
-**Scale**: teams <as named / none>; time span <as stated / none>; Outcome or theme <as stated / none>
+**Scale**: teams <as named / none>; time span <as stated / none>; Outcome or theme <as stated / none>; deliverables <the distinct pieces or workstreams named / one>
 **Feasibility**: <feasible / infeasible / indeterminate>
 **Strategy considerations**: <none / list of items for /strat.refine>
 **Blockers**: <none / list>
