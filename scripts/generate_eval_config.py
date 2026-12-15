@@ -77,6 +77,7 @@ DERIVED = (
     "write_prefix",
     "score_fields_slash",
     "score_fields_py",
+    "needs_attention_sources_py",
     "criteria_count",
     "quality_judge",
     "annotations_extra",
@@ -296,6 +297,20 @@ def derived_values(desc, fragment_flat, repo_root=None):
         else:
             review_extra.append(f"{name} ({spec.get('type', 'any')})")
 
+    # The needs_attention_source values the type's review rules allow: one per declared
+    # dimension (feasibility, alignment: each writes the file a flag can come from), then
+    # the three every type has. The order is the review rules' order. A malformed dimension
+    # list is validate_types' finding, not a generator crash.
+    dimensions = desc.get("pipeline.dimensions", None)
+    dimension_names = [
+        str(dim["name"])
+        for dim in (dimensions if isinstance(dimensions, list) else [])
+        if isinstance(dim, dict) and dim.get("name")
+    ]
+    attention_sources = dimension_names + [
+        s for s in ("rubric", "classification", "agent") if s not in dimension_names
+    ]
+
     rule_lines = []
     rule_desc = []
     for field, equals, then in _extra_rules(desc):
@@ -376,6 +391,9 @@ def derived_values(desc, fragment_flat, repo_root=None):
         # score_fields joined by "/" (prose) and as a Python list literal (checks).
         "score_fields_slash": "/".join(score_fields),
         "score_fields_py": repr(score_fields),
+        # needs_attention_source_recorded: the sources this type's review rules allow, as a
+        # Python list literal.
+        "needs_attention_sources_py": repr(attention_sources),
         "criteria_count": str(len(score_fields)),
         # <stem>_quality: the per-type LLM judge (eval.thresholds names it the same way); the
         # family's stem for a member, so the judge key survives the split.

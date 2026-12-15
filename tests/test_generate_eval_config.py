@@ -251,6 +251,9 @@ class TestDerivedValues:
         assert d["write_prefix"] == "RHAIRFE-"
         assert d["score_fields_slash"] == "what/why/open_to_how/not_a_task/right_sized"
         assert d["score_fields_py"] == "['what', 'why', 'open_to_how', 'not_a_task', 'right_sized']"
+        assert d["needs_attention_sources_py"] == (
+            "['feasibility', 'rubric', 'classification', 'agent']"
+        )
         assert d["criteria_count"] == "5"
         assert d["quality_judge"] == "rfe_quality"
         assert d["pairwise_prompt_file"] == "types/rfe/eval/pairwise-judge.md"
@@ -290,6 +293,9 @@ class TestDerivedValues:
             "- expected_classification (nullable)"
         )
         assert d["review_extra_fields"] == "alignment (strong/partial/weak/not_assessed),"
+        assert d["needs_attention_sources_py"] == (
+            "['feasibility', 'alignment', 'rubric', 'classification', 'agent']"
+        )
         assert d["checks.extra_enum_fields"].split("\n") == [
             "alignment = fm.get('alignment')",
             "valid_alignments = ['strong', 'partial', 'weak', 'not_assessed']",

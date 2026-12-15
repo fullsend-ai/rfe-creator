@@ -3272,7 +3272,8 @@ class TestEvalConfigs:
             ctx.ev["thresholds"],
             eval_config(ctx)["thresholds"],
         )
-        assert len(ctx.ev["thresholds"]) == 12  # + classification_signal (AISDLC-192)
+        # + classification_signal (AISDLC-192), needs_attention_source_recorded (#367)
+        assert len(ctx.ev["thresholds"]) == 13
         assert ctx.ev["thresholds"]["revision_coverage"] == {"min_pass_rate": 0.92}
 
     def test_shared_two_type_judges(self, ctx):
