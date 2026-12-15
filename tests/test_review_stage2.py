@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = "scripts/type_registry.py"
 TYPES_ROOT = REPO_ROOT / "types"
@@ -302,3 +304,55 @@ class TestTypeConfirmedLabel:
             if "type_confirmed" in p.read_text(encoding="utf-8")
         )
         assert readers == ["type_registry.py"], readers
+
+
+class TestScaleBeforeTheRecommendation:
+    """#363: the misfiled check rests on three facts the feasibility reviewer reports (teams,
+    time span, Outcome or theme, as the text names them) and is decided before the
+    recommendation, not after ``right_sized`` has reached a split."""
+
+    LINE = (
+        "**Scale**: teams <as named / none>; time span <as stated / none>; "
+        "Outcome or theme <as stated / none>"
+    )
+
+    @pytest.mark.parametrize("name", ["rfe", "initiative"])
+    def test_feasibility_reports_the_scale_next_to_the_title(self, name):
+        text = (TYPES_ROOT / name / "dimensions" / "feasibility.md").read_text()
+        assert "**What scale does the text name?**" in text
+        assert "quote, do not infer" in text
+        title = text.index("**Title**: <describes the body")
+        assert title < text.index(self.LINE) < title + 400
+
+    @pytest.mark.parametrize("name", ["rfe", "initiative"])
+    def test_rules_decide_the_door_before_the_recommendation(self, name):
+        text = (TYPES_ROOT / name / "prompts" / "review-rules.md").read_text()
+        first = text.index("Before the recommendation, settle the scale of the item")
+        assert first < text.index("Determine recommendation:")
+        assert "decide `reclassify` from that first" in text
+        [paragraph] = [
+            ln for ln in text.splitlines() if ln.startswith("A misfiled item (design §6 stage 2):")
+        ]
+        assert "feasibility file's **Scale** line" in paragraph
+        assert "before the recommendation list above is applied" in paragraph
+
+    def test_an_rfe_split_never_answers_a_programme(self):
+        text = (TYPES_ROOT / "rfe" / "prompts" / "review-rules.md").read_text()
+        split = next(ln for ln in text.splitlines() if ln.startswith("- split:"))
+        assert "that is `reclassify`, whatever `right_sized` scored" in split
+
+    def test_the_agent_prompt_reads_the_scale_before_it_settles(self):
+        [paragraph] = [
+            ln
+            for ln in REVIEW_AGENT.read_text().splitlines()
+            if ln.startswith(TestReviewPromptStageTwo.PARAGRAPH)
+        ]
+        # generic surface: it names the rules' report of the scale, not a dimension file
+        assert "the item's scale as the rules in `{RULES_PATH}` have it reported" in paragraph
+        assert "a `split` reached from the sizing score is never the answer" in paragraph
+        assert "feasibility file" not in paragraph.lower()
+
+    @pytest.mark.parametrize("name", ["rfe", "initiative"])
+    def test_create_keeps_the_requesters_scale(self, name):
+        text = (TYPES_ROOT / name / "prompts" / "create-guidance.md").read_text()
+        assert "**Keep the requester's scale as stated.**" in text

@@ -14,6 +14,7 @@ Assess:
 4. **Are the dependencies realistic?** Are the stated cross-team dependencies accurate and on track? Are there unstated dependencies that could block progress? Are prerequisite efforts (upstream KEPs, library releases, infrastructure changes) actually likely to land in time?
 5. **Are there hidden complexities?** Things the initiative author may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications, operational concerns not captured in scope.
 6. **Does the title describe the body?** The task file starts with the title line. Compare it to what the body asks for before you assess anything else: a title copied from another ticket, a stale or placeholder title, or one that names different work than the body (a chore title over a programme, or the reverse) is a defect in its own right. Say so in the **Title** line of your output and name both the title and the work the body describes; otherwise write that the title describes the body.
+7. **What scale does the text name?** The teams, components or groups it says own or deliver pieces of the work; the time span it states (quarters, a year, a release); and the Outcome or strategic theme it says the work rolls up to. Report each in the **Scale** line as the text states it, or `none` when it names nothing of the kind — quote, do not infer: the review decides from that line whether the item is at the right door (a body of work for several teams over quarters under an Outcome is an Initiative; one team's single capability for one release, with nothing to roll up to, is an RFE filed as one), and a scale inferred from the size of the work would send a small Initiative to the wrong door.
 
 ## Architecture Context
 
@@ -55,6 +56,7 @@ Write your assessment to `{REVIEWS_DIR}/{ID}-feasibility.md` where `{ID}` is exa
 ```
 ### {ID}: <title>
 **Title**: <describes the body / does not describe the body: <the title names X, the body asks for Y>>
+**Scale**: teams <as named / none>; time span <as stated / none>; Outcome or theme <as stated / none>
 **Feasibility**: <feasible / infeasible / indeterminate>
 **Execution considerations**: <none / list>
 **Blockers**: <none / list>

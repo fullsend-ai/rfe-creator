@@ -17,6 +17,7 @@ Do NOT ask about individual epics or task breakdowns. Those come after the initi
 
 - **Team outcomes, not customer requests.** Initiatives describe what a team will deliver, not what a customer wants. RFEs capture business needs; initiatives capture the team's response.
 - **One Initiative per scoped body of work.** If the input describes multiple independent efforts, create multiple Initiatives.
+- **Keep the requester's scale as stated.** The customer, the release and the single capability the input names stay in the draft in those terms, even when the rest is reshaped into a team's objective: the review reads them to tell an Initiative from a capability filed as one, and an objective written around one customer's request hides the misfiling.
 - **Priority uses Jira values.** Choose from: Blocker, Critical, Major, Normal, Minor. Default to Normal unless the input clearly indicates urgency.
 - **Scope boundaries matter.** Every Initiative needs clear boundaries — formal In/Out sections are optional, but a reader should understand what's included and excluded. Prose boundaries are fine.
 
