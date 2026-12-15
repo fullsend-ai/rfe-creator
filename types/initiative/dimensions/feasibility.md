@@ -13,6 +13,7 @@ Assess:
 3. **Is the scope realistic?** Could this reasonably be delivered as a single strategy feature, or does it imply a much larger effort than described? A strategy feature is the downstream unit of planning — one initiative should map to one strategy feature that a team can plan and deliver on a single timeline. When assessing scope, weight functional coupling heavily — if workstreams cannot deliver value without each other, that is a single initiative regardless of how many teams or components are involved. Cross-team coordination makes an initiative complex, not oversized. Reserve "needs splitting" for cases where the initiative bundles genuinely independent efforts that could be planned and delivered separately.
 4. **Are the dependencies realistic?** Are the stated cross-team dependencies accurate and on track? Are there unstated dependencies that could block progress? Are prerequisite efforts (upstream KEPs, library releases, infrastructure changes) actually likely to land in time?
 5. **Are there hidden complexities?** Things the initiative author may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications, operational concerns not captured in scope.
+6. **Does the title describe the body?** Compare the task's `title` (frontmatter) with the objective the body describes. A title that names a different component, problem or deliverable than the body — copied from unrelated work, say — is a mismatch even when the body itself is sound. Answer this on every review, first pass or re-review.
 
 ## Architecture Context
 
@@ -58,6 +59,7 @@ Write your assessment to `{REVIEWS_DIR}/{ID}-feasibility.md` where `{ID}` is exa
 **Blockers**: <none / list>
 **Scope assessment**: <appropriate / needs splitting / unclear>
 **Dependency assessment**: <realistic / at risk / unclear>
+**Title**: <describes the body / mismatch: the title "<title>" names <what the title names>, but the body describes <the work the body describes>>
 ```
 
 ### Feasibility Verdicts

@@ -13,6 +13,7 @@ Assess:
 3. **Does this align with technical strategy?** Is this going in a direction the platform supports, or does it fight the architecture?
 4. **Is the scope realistic?** Could this reasonably be delivered as a single strategy feature, or does it imply a much larger effort than described?
 5. **Are there hidden complexities?** Things the PM may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications?
+6. **Does the title describe the body?** Compare the task's `title` (frontmatter) with the need the body describes. A title that names a different component, problem or deliverable than the body — copied from unrelated work, say — is a mismatch even when the body itself is sound. Answer this on every review, first pass or re-review.
 
 ## Architecture Context
 
@@ -57,6 +58,7 @@ Write your assessment to `artifacts/rfe-reviews/{ID}-feasibility.md` where `{ID}
 **Strategy considerations**: <none / list of items for /strat.refine>
 **Blockers**: <none / list>
 **Scope assessment**: <appropriate / needs splitting / unclear>
+**Title**: <describes the body / mismatch: the title "<title>" names <what the title names>, but the body describes <the work the body describes>>
 ```
 
 ### Feasibility Verdicts
