@@ -921,15 +921,17 @@ committed config is stale:
 | Source | Holds | Change it when |
 |---|---|---|
 | `eval/config/skeleton.yaml` | The structure, every deterministic check, the shared judge prose and the placeholder slots — once | A judge or check should change for every type |
-| `types/<t>/eval/fragment.yaml` | The typed prose only (schema `types/_schema/eval-fragment.schema.json`): what the inputs and outputs are, the quality criteria, the revision-quality paragraphs, the calibration notes, the architecture-context carve-out (`not_relevant_pattern`, `null` for rfe) | The type's judgement wording changes |
+| `types/<t>/eval/fragment.yaml` | The typed prose only (schema `types/_schema/eval-fragment.schema.json`): what the inputs and outputs are, the content-only quality criteria and `quality.extra_checks`, the optional `calibration.why_rule` / `calibration.extra_checks` of the `self_score_calibration` judge (the pipeline's own verdicts belong there, not in the quality judge), the revision-quality paragraphs, the threshold notes (`threshold_notes`), the architecture-context carve-out (`not_relevant_pattern`, `null` for rfe) | The type's judgement wording changes |
 | `types/<t>/type.yaml` | Identity, `dirs`, `score_fields`, `extra_fields` / `extra_rules`, report keys and `eval.thresholds` (verbatim, authoritative) | A type fact or a threshold changes |
 
 The template language is deliberately tiny (the script's docstring is the reference):
 `${type.<dotted>}` / `${fragment.<dotted>}` / `${gen.<name>}` inline, a placeholder alone on its
 line is a block slot rendered at that indentation (an empty value removes the line), `#@` lines
 are skeleton-only. Generation fails — and writes nothing — on an unresolved placeholder, an
-unused fragment key, invalid YAML, a `check:` that does not compile, or a threshold naming a judge
-the config does not define (so a copied `rfe_quality` threshold under a new type is caught).
+unused fragment key, invalid YAML, a `check:` that does not compile, a threshold naming a judge
+the config does not define (a `<type>_quality` threshold copied under another type's name is
+caught; rfe's own is provisional and commented out until a baseline with the configured judge
+model exists), or a `reward.formula` that reads names that are not judges.
 Derived values (`${gen.*}`) are projections of the descriptor: `<type>-speedrun`,
 `<local_prefix>{n:03d}`, the score-field list, `<type>_quality` (for a member of a type family the run name and the judge key take the FAMILY's name (the `--type` argument stays the member's own name, which always resolves) —
 `generate_eval_config.eval_stem` — and the header names both files), the extra-field enum checks and

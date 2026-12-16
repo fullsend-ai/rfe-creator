@@ -483,3 +483,77 @@ def test_alignment_reason_carrying_the_sentence_re_raises_classification(workdir
     assert fm["needs_attention"] is True
     assert fm["needs_attention_source"] == "classification"
     assert fm["needs_attention_reason"] == sentence
+
+
+# ---- before_recommendation (#314): the first review's split verdict ------------------------
+
+
+def _split_then_revised_review(id_field, item_id, scores):
+    """A first-review split that split_collect.py rewrote to revise, then revised."""
+    review = _revised_review(id_field, item_id, scores, True)
+    return review.replace(
+        "recommendation: revise\n", "recommendation: revise\nbefore_recommendation: split\n"
+    )
+
+
+@pytest.mark.parametrize("item_id,id_field,reviews_dir,scores", CASES)
+def test_before_recommendation_survives_a_re_review(
+    workdir, item_id, id_field, reviews_dir, scores
+):
+    _write(prs.review_path(item_id), _split_then_revised_review(id_field, item_id, scores))
+    prs.save(item_id)
+    assert json.load(open(prs.state_path(item_id)))["before_recommendation"] == "split"
+    _write(prs.review_path(item_id), _fresh_review(id_field, item_id, scores))
+
+    prs.restore(item_id)
+
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert data["before_recommendation"] == "split"
+    assert data["recommendation"] == "submit"  # the re-review's verdict is kept
+
+
+def test_restore_writes_no_before_recommendation_that_was_never_set(workdir):
+    item_id = "RHAIRFE-3"
+    _write(prs.review_path(item_id), _revised_review("rfe_id", item_id, RFE_SCORES, True))
+    prs.save(item_id)
+    _write(prs.review_path(item_id), _fresh_review("rfe_id", item_id, RFE_SCORES))
+
+    prs.restore(item_id)
+
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert "before_recommendation" not in data
+
+
+def test_restore_tolerates_a_state_file_without_before_recommendation(workdir):
+    item_id = "RHAIRFE-4"
+    _write(prs.review_path(item_id), _revised_review("rfe_id", item_id, RFE_SCORES, True))
+    prs.save(item_id)
+    state = json.load(open(prs.state_path(item_id)))
+    del state["before_recommendation"]
+    json.dump(state, open(prs.state_path(item_id), "w"))
+    _write(prs.review_path(item_id), _fresh_review("rfe_id", item_id, RFE_SCORES))
+
+    prs.restore(item_id)
+
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert "before_recommendation" not in data and data["auto_revised"] is True
+
+
+def test_restore_keeps_a_fresh_review_s_own_before_recommendation(workdir):
+    # restore fills before_recommendation only where the fresh review has none: a value the
+    # fresh review already carries survives, even when the saved state holds another one
+    item_id = "RHAIRFE-5"
+    _write(prs.review_path(item_id), _split_then_revised_review("rfe_id", item_id, RFE_SCORES))
+    prs.save(item_id)
+    state = json.load(open(prs.state_path(item_id)))
+    state["before_recommendation"] = "reject"
+    json.dump(state, open(prs.state_path(item_id), "w"))
+    fresh = _fresh_review("rfe_id", item_id, RFE_SCORES).replace(
+        "recommendation: submit\n", "recommendation: submit\nbefore_recommendation: split\n"
+    )
+    _write(prs.review_path(item_id), fresh)
+
+    prs.restore(item_id)
+
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert data["before_recommendation"] == "split"

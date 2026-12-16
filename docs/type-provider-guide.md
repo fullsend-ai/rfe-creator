@@ -94,7 +94,16 @@ Rules that are easy to trip:
   every check live in `eval/config/skeleton.yaml`, your type's prose in `eval/fragment.yaml`,
   the facts and thresholds in `type.yaml`. `generate_eval_config.py --check` (gate 1, `make lint`,
   CI) fails with the diff when the committed file is stale, and generation refuses an unused
-  fragment key, an unresolved slot or a threshold naming a judge the config does not define.
+  fragment key, an unresolved slot, a threshold naming a judge the config does not define or a
+  `reward.formula` that reads names that are not judges.
+
+- **Content vs calibration prose.** `quality.criteria` and `quality.extra_checks` are for the
+  content-only quality judge: what the item itself must do. The pipeline's own verdicts
+  (feasibility, alignment, ...) go in the optional `calibration.extra_checks`, and
+  `calibration.why_rule` restates how your type's assess rubric scores WHY, so the
+  `self_score_calibration` judge measures the pipeline against its own rubric. Both
+  `calibration` slots default to empty when the key is absent (they came after
+  `schema_version: 1` shipped).
 
 - **Data only.** Nothing executable under a descriptor root — `validate_types.py` fails on any
   `*.py`/`*.sh`/`*.bash`/`*.zsh` or shebang file there. Scripts live in `scripts/` and are invoked
@@ -430,12 +439,15 @@ field.
   - Fails with `<type>: <config> is out of date` and the unified diff on stderr, then
     `generate_eval_config: <n> config(s) out of date; run python3 scripts/generate_eval_config.py
     and commit the result`, exit 1. A config that cannot be rendered at all (an unresolved
-    placeholder, an unused fragment key, a threshold naming a judge the config does not define)
-    is one `generate_eval_config: <reason>` line, exit 2.
+    placeholder, an unused fragment key, a threshold naming a judge the config does not define,
+    a `reward.formula` that reads names that are not judges) is one
+    `generate_eval_config: <reason>` line, exit 2.
   - Fix: never edit the config by hand; change `types/<name>/eval/fragment.yaml`, the
     descriptor or `eval/config/skeleton.yaml`, run
-    `python3 scripts/generate_eval_config.py --type <name>` and commit the result. A copied
-    `rfe_quality` threshold is renamed `<name>_quality`.
+    `python3 scripts/generate_eval_config.py --type <name>` and commit the result. rfe's
+    quality threshold is provisional (commented out in `types/rfe/type.yaml`), so there is no
+    `rfe_quality` entry to copy: add `<name>_quality: { min_mean: ... }` once a baseline with
+    the configured judge model exists.
 - [ ] **The pytest pins that read the registry** — `python3 -m pytest tests/test_user_guide_doc.py
   tests/test_readme_doc.py tests/test_type_registry_pins.py`. Each iterates `type_registry.load().names()`, so registering the type is enough to
   enrol it.

@@ -201,6 +201,25 @@ class TestTemplateLanguage:
         with pytest.raises(gen.GenerateError, match="defined twice"):
             _render_mini(skeleton)
 
+    @staticmethod
+    def _with_reward(formula):
+        block = "reward:\n  formula: |\n" + "".join(f"    {ln}\n" for ln in formula.splitlines())
+        return MINI.replace("thresholds:", block + "  gate: false\nthresholds:")
+
+    def test_reward_formula_naming_a_non_judge_is_an_error(self):
+        # the harness scores an undefined name 0.0 at run time, silently: refuse it here
+        skeleton = self._with_reward("nonexistent_judge * 1")
+        with pytest.raises(gen.GenerateError, match="reads names that are not judges"):
+            _render_mini(skeleton)
+
+    def test_reward_formula_with_assignments_and_builtins_passes(self):
+        # an assigned name and the harness's reward functions are not judge names
+        skeleton = self._with_reward(
+            "gate = min([${gen.quality_judge}])\ngate * mean([${gen.quality_judge}])"
+        )
+        out = _render_mini(skeleton)
+        assert "gate = min([rfe_quality])" in out and "gate * mean([rfe_quality])" in out
+
     def test_thresholds_must_name_defined_judges(self):
         desc = _mini_desc(lambda d: d["eval"]["thresholds"].__setitem__("ghost", {"min_mean": 1}))
         with pytest.raises(gen.GenerateError, match="ghost"):
@@ -585,7 +604,10 @@ class TestDispositions:
     def test_split_status_and_score_tolerance_documented_for_both(self):
         for t in TYPES:
             assert "{ID}-split-status.yaml" in self.cfg[t]["outputs"][1]["schema"]
-            assert "score_tolerance (int, default 1)" in self.cfg[t]["dataset"]["schema"]
+            assert (
+                "score_tolerance (int, default 1; no judge reads it"
+                in self.cfg[t]["dataset"]["schema"]
+            )
 
     def test_pr4b_judge_tightenings(self):
         # Replayed over six runs (3 rfe, 3 initiative, 127 cases): the two tightenings
@@ -635,7 +657,7 @@ class TestDispositions:
             assert "passed/failed/split/blocked/reclassify/errors/retried" in runs["schema"]
             dataset = self.cfg[t]["dataset"]["schema"]
             assert "submit/revise/split/reject/reclassify" in dataset
-            assert "No deterministic judge reads it" in dataset
+            assert "Graded by first_review_expectation" in dataset
         # the initiative's typed rule (weak alignment sets needs_attention) renders after it
         init = self.judges[MEMBER]["recommendation_consistency"]["check"]
         assert init.index("recommendation={rec}") < init.index("alignment=weak but")
