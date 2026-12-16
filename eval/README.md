@@ -395,6 +395,35 @@ upload, download, output sanitisation). Two readings that do not carry across ru
 (Anthropic SDK path, tokens only). The fullsend run completed in one iteration; the
 validation retry (Dispatch rule 3 of `.fullsend/rfe-creator/prompt.md`) was not needed.
 
+### Opus 5.5 against Opus 4.6, 2026-12-14 and 2026-12-15
+
+Full runs on the fullsend profile from the GitLab eval project in `central-sdlc-ai-eng`, the
+29-case dataset, the 0.58.0 sandbox image (Claude Code 2.1.306), judges on the config's model.
+Each pair ran the same day; the 2026-12-14 pair ran on the #346 branch before the title check
+(#360), the 2026-12-15 pair on the #364 branch (the scale-first review; pipelines 3201598899
+and 3201599036).
+
+| Metric | 5.5 / medium, 12-14 | 4.6 / high, 12-14 | 5.5 / medium, 12-15 | 4.6 / high, 12-15 |
+|---|---|---|---|---|
+| verdict | FAIL (`needs_attention_expectation`) | FAIL (`needs_attention_expectation`) | PASS | FAIL (`needs_attention_expectation`) |
+| `classification_signal` | 100 % | 93.1 % | 100 % | 100 % |
+| `needs_attention_expectation` | 96.6 % (case-029) | 96.6 % (case-027) | 100 % | 96.6 % (case-029) |
+| `rfe_quality` mean | 4.48 | 4.55 | 4.69 | 4.66 |
+| `revision_quality` mean | 4.93 | 4.93 | 4.93 | 4.90 |
+| skill cost | $69.95 | $87.59 | $57.18 | $77.22 |
+| agent wall time | 78 min | 105 min | 61 min | 105 min |
+
+Quality parity between the models at these efforts, with 5.5 at medium about 20 % cheaper
+and 20 to 25 % faster than 4.6 at high (the comparison on #346). The three
+`needs_attention_expectation` misses are three different things, each closed on its own:
+5.5 at medium not noticing case-029's foreign title (#359, the explicit title check in #360;
+3 of 3 on replay); 4.6 at high reading case-027's programme as a split (#363, the scale-first
+review in #364; 9 of 9 across three arms on replay, and no `reclassify` on the 28 cases that
+expect none in either 12-15 run); and, on 12-15, 4.6 at high retitling case-029 at the create
+step against the input's own instruction, so the review had nothing to flag (the verbatim
+rule in #364; 3 of 3 on replay). The replays ran one or two cases each through the eval
+project's `EVAL_CASES` selector, which exists since that day.
+
 ---
 
 # Evaluation — rfe-speedrun --type initiative
