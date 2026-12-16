@@ -1226,6 +1226,50 @@ class TestInterruptedRevisionHold:
         assert fm["pass"] is False
         assert fm["error"].startswith("revision_interrupted:")
 
+    def test_a_switch_less_publication_lifts_an_unreadable_review_hold(self, art_dir, jira):
+        """The interactive submit the hold's comment recommends lifts a hold recorded on a
+        review the schema rejects like any other: the record is read and cleared without
+        the schema check, the label comes off, and the report counts a submission as the
+        snapshot says (RHAIFIRST-571)."""
+        self._seed(art_dir, jira, auto_revised="false")
+        path = f"{art_dir}/rfe-reviews/RHAIRFE-1234-review.md"
+        with open(path) as f:
+            text = f.read()
+        _write(path, text.replace("needs_attention:", "reviewed_body_sha256: x\nneeds_attention:"))
+        snap_path = self._write_snapshot(art_dir, processed=False)
+        r = _run_submit(art_dir, jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (review unreadable)" in r.stdout
+        assert jira.get("RHAIRFE-1234")["fields"]["labels"] == ["rfe-creator-needs-attention"]
+
+        r = _run_submit(
+            art_dir,
+            jira.url,
+            ["--generate-report", "--report-timestamp", "20261216-130000"],
+        )
+        assert r.returncode == 0, r.stderr
+        assert "RHAIRFE-1234: Updated" in r.stdout
+        assert "RHAIRFE-1234: Revision hold lifted" in r.stdout
+        issue = jira.get("RHAIRFE-1234")
+        assert "Rewritten" in self._desc_text(issue)
+        assert issue["fields"]["labels"] == []
+        assert len(self._attention_comments(jira)) == 1  # the hold's comment stays as history
+        fm = _read_frontmatter(path)
+        assert fm.get("error") is None
+        assert fm["needs_attention"] is False
+        assert fm.get("needs_attention_reason") is None
+        assert fm["pass"] is False
+        assert fm["reviewed_body_sha256"] == "x"  # the rest of the review is left as it was
+        assert _read_frontmatter(f"{art_dir}/rfe-tasks/RHAIRFE-1234.md")["status"] == "Submitted"
+        with open(snap_path) as f:
+            snap = yaml.safe_load(f)
+        assert snap["issues"]["RHAIRFE-1234"]["processed"] is True
+        with open(f"{art_dir}/auto-fix-runs/20261216-130000.yaml") as fh:
+            report = yaml.safe_load(fh)
+        (entry,) = [e for e in report["per_rfe"] if e["id"] == "RHAIRFE-1234"]
+        assert "blocked_reason" not in entry
+        assert report["results"]["blocked"] == 0
+
 
 class TestSecondPassInterruptedHold:
     """AISDLC-275: REASSESS_RESTORE puts ``auto_revised: true`` back before REASSESS_REVISE,

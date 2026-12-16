@@ -2849,6 +2849,32 @@ class TestReviewedBodyDigestHold:
         assert "update_issue" not in [name for name, _ in writes]
         assert self._comments(writes) == []
 
+    def test_a_switch_less_submit_lifts_an_unreadable_review_hold(self, monkeypatch, art_dir):
+        """The interactive submit the hold's comment recommends lifts a hold recorded on a
+        review the schema rejects: the lift reads the record laxly, as the hold wrote it, and
+        clears it without the schema check, so the review stops saying the description was
+        left as it was once it is published (the run report and bootstrap key on that error)."""
+        import artifact_utils
+
+        review = self._seed(art_dir, extra="reviewed_body_sha256: not-a-digest\n")
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        assert "update_issue" not in [name for name, _ in writes]
+
+        rc, writes = self._run_live(monkeypatch, art_dir)
+        assert rc == 0
+        assert "update_issue" in [name for name, _ in writes]
+        (label_write,) = [args for name, args in writes if name == "swap_labels"]
+        assert "rfe-creator-needs-attention" in label_write[-1]  # removed, not re-added
+        assert self._comments(writes) == []
+        data, body = artifact_utils.read_frontmatter(review)
+        assert data.get("error") is None
+        assert data["needs_attention"] is False
+        assert data.get("needs_attention_reason") is None
+        assert data["pass"] is False
+        assert data["reviewed_body_sha256"] == "not-a-digest"  # the rest is left as it was
+        assert "Looks good." in body
+
     # ── Unit level ──────────────────────────────────────────────────────────────────
 
     CMD = "/rfe-review --type rfe RHAIRFE-1234"

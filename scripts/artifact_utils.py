@@ -789,11 +789,12 @@ def update_frontmatter_unvalidated(path, updates):
     """update_frontmatter without the schema check: merge ``updates`` into the existing block
     (replaced when unparseable) and rewrite, keeping the body.
 
-    For the one writer that must record a fact on a file the schema already rejects:
+    For the writers that must record a fact on a file the schema already rejects:
     submit.py's interrupted-revision hold on a review that does not pass the review schema
-    (#366). update_frontmatter would refuse the merged record, and a hold that is not on disk
-    is no hold — check_resume reads the review laxly and would skip the re-review on a
-    leftover ``pass: true``. Every other writer goes through update_frontmatter.
+    (#366), and the switch-less lift that clears that record once the body is published.
+    update_frontmatter would refuse the merged record, and a hold that is not on disk is no
+    hold — check_resume reads the review laxly and would skip the re-review on a leftover
+    ``pass: true``. Every other writer goes through update_frontmatter.
 
     Raises:
         FileNotFoundError: if the file doesn't exist

@@ -95,9 +95,10 @@ SPLIT_FAILED_PREFIX = "split_submit_failed:"
 # attempted in Jira, but counting them as successful splits would report an
 # abort as an outcome.
 SPLIT_NOT_ATTEMPTED_PREFIX = "split_not_attempted:"
-# submit.py held an existing item whose body changed while its review never recorded
-# auto_revised (an interrupted revision, reference §5.12): nothing was published and the
-# item stays unprocessed for the next run. Reported as blocked, like a refused split, so
+# submit.py held an existing item whose changed body is not the text its review scored
+# (auto_revised never recorded, or a reviewed_body_sha256 that differs: an interrupted
+# revision, reference §5.12): nothing was published and the item stays unprocessed for the
+# next run. Reported as blocked, like a refused split, so
 # bootstrap_snapshot agrees with the live snapshot (RHAIFIRST-571).
 REVISION_INTERRUPTED_PREFIX = "revision_interrupted:"
 # submit.py --hold-splits withheld a split (AISDLC-278, reference §5.12): the review recommends

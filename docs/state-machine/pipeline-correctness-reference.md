@@ -1162,7 +1162,8 @@ the review schema says nothing about which text was scored, so under a hold swit
 body is held too (before #366 it was published unreviewed: `review_data` was None and the
 hold required it). The record is written without the schema check
 (`artifact_utils.update_frontmatter_unvalidated`), since `check_resume` reads the review
-laxly and would otherwise skip the re-review. The reason names the case. `auto_revised`
+laxly and would otherwise skip the re-review; the switch-less lift below reads and clears
+it the same way. The reason names the case. `auto_revised`
 false with no or an unequal digest says no review of this text is recorded. An unequal
 digest under `auto_revised` true names the mismatch. An unreadable review says so. All three
 advise a re-review of the local text (`/rfe-review --type <type> <ID>`) followed by a
@@ -1205,7 +1206,10 @@ the body before the rewrite (a later run that reviews the published body does). 
 is cleared before the post-submit hash is recorded: a recorded hash marks the item processed,
 and a processed item whose review still carried the hold would never be fetched again to
 repair it, so a failed clear leaves the hash unrecorded (run red, task not `Submitted`) and
-the next scheduled run reviews the published body afresh. Only the hold's own flag is lifted — a
+the next scheduled run reviews the published body afresh. The lift keys on the record as the
+hold wrote it, read without the schema check, so a hold recorded on a review the schema
+rejects is lifted and cleared the same way (`update_frontmatter_unvalidated`, the rest of the
+review left as it was). Only the hold's own flag is lifted — a
 needs-attention reason that does not start with `Revision interrupted:` was written by
 someone else and stays with its label and comment. Pinned
 by `TestInterruptedRevisionHold` in `tests/test_submit_integration.py` (the matrix: each

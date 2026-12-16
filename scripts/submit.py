@@ -1217,9 +1217,10 @@ def main():
         "--hold-interrupted",
         action="store_true",
         help=(
-            "Hold an existing item whose body changed while its review never recorded "
-            "auto_revised (an interrupted revision) instead of publishing it; required on "
-            "every non-interactive run that does not pass --auto-approve"
+            "Hold an existing item whose changed body is not the text its review scored "
+            "(auto_revised never recorded, or a reviewed_body_sha256 that differs: an "
+            "interrupted revision) instead of publishing it; required on every "
+            "non-interactive run that does not pass --auto-approve"
         ),
     )
     parser.add_argument(
@@ -1903,10 +1904,13 @@ def main():
             # unprocessed: the next fetch selects it as NEW, and check_resume
             # finds no passing review to skip it on. Deliberately narrower
             # than review_data is None: a PRESENT but schema-invalid review
-            # keeps the old warn-and-proceed behavior, because check_resume
+            # keeps the warn-and-proceed behavior here, because check_resume
             # reads reviews with a laxer bar and would keep skipping the
             # re-review — leaving such an item unprocessed here would make
-            # it re-selected but never disposed of, forever.
+            # it re-selected but never disposed of, forever. The one case
+            # that holds it, a changed body under a hold switch, records
+            # `pass: false` laxly on the review so check_resume redoes it
+            # (the interrupted-revision hold below, §5.12, #366).
             plan.append(
                 {
                     id_field: item_id,
@@ -2320,15 +2324,14 @@ def main():
         # review of the body before the rewrite). A later run that reviews the published
         # body restores them.
         lift_fields = None
-        if (
-            review_data
-            and is_existing
-            and str(review_data.get("error") or "").startswith(REVISION_INTERRUPTED_PREFIX)
-        ):
+        if already_held and is_existing:
+            # `already_held` reads the record laxly, as the hold wrote it: a hold recorded
+            # on a review the schema rejects (review_data None) is lifted the same way,
+            # and written back without the schema check (lift_hold_lax).
             lift_fields = {"error": None}
             labels = []
             strip_labels = _stale_verdict_labels(cfg, original_labels)
-            held_reason = str(review_data.get("needs_attention_reason") or "")
+            held_reason = str(recorded.get("needs_attention_reason") or "")
             foreign_reason = _foreign_reason(held_reason)
             if INTERRUPTED_HOLD_REASON_PREFIX in held_reason and not foreign_reason:
                 lift_fields.update({"needs_attention": False, "needs_attention_reason": None})
@@ -2340,7 +2343,7 @@ def main():
                 lift_fields["needs_attention_reason"] = foreign_reason
                 labels.append(f"{cfg['label_prefix']}-needs-attention")
                 attn_reason = foreign_reason
-            elif review_data.get("needs_attention"):
+            elif recorded.get("needs_attention"):
                 # Someone else's needs-attention flag stays, label included.
                 labels.append(f"{cfg['label_prefix']}-needs-attention")
         else:
@@ -2375,6 +2378,7 @@ def main():
                 "auto_approve": auto_approve,
                 "jira_status": jira_status,
                 "lift_hold": lift_fields,
+                "lift_hold_lax": lift_fields is not None and review_data is None,
                 "attn_force": attn_force,
                 "note": plan_note,
             }
@@ -2518,11 +2522,15 @@ def main():
                         # failed write leaves the hash unrecorded, like a failed label
                         # write: the next scheduled run sees Jira's content differ from
                         # the snapshot and reviews the published body afresh.
-                        update_frontmatter(
-                            _find_review(args.artifacts_dir, item_id, cfg),
-                            entry["lift_hold"],
-                            cfg["review_schema"],
-                        )
+                        lift_review = _find_review(args.artifacts_dir, item_id, cfg)
+                        if entry.get("lift_hold_lax"):
+                            # The hold was recorded without the schema check (the review
+                            # does not pass it); the validated writer would refuse the lift.
+                            update_frontmatter_unvalidated(lift_review, entry["lift_hold"])
+                        else:
+                            update_frontmatter(
+                                lift_review, entry["lift_hold"], cfg["review_schema"]
+                            )
                         print(f"  {item_id}: Revision hold lifted — the rewrite is published")
                     submitted_hashes[item_id] = compute_content_hash(description_adf)
                     update_frontmatter(
