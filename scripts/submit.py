@@ -17,7 +17,10 @@ Usage:
 --hold-interrupted. --hold-interrupted holds an existing item whose body changed while its
 review never recorded auto_revised, or records a revise pass (auto_revised_cycle) behind the
 last one the pipeline launched for it (an interrupted revision, pipeline correctness reference
-§5.12) instead of publishing it: every non-interactive run that does not auto-approve must
+§5.12) instead of publishing it. A review that records reviewed_body_sha256, the digest of
+the text it scored, decides on its own: equal to the body's digest, the body is published;
+unequal, it is held. A present review that does not pass the schema holds a changed body
+too. Every non-interactive run that does not auto-approve must
 pass it. An interactive submit (the /rfe-submit skill) passes neither and keeps the update
 path: a user who edited the task file by hand is making a manual revision. --hold-splits
 records a split recommendation (comment, needs-attention label, ``split_held:`` on the
@@ -71,6 +74,7 @@ from artifact_utils import (  # noqa: E402
     render_removed_context_comment,
     scan_tasks,
     update_frontmatter,
+    update_frontmatter_unvalidated,
 )
 from generate_run_report import (  # noqa: E402
     REVISION_INTERRUPTED_PREFIX,
@@ -87,6 +91,7 @@ from jira_utils import (  # noqa: E402
     add_comment,
     add_labels,
     approval_comment,
+    body_sha256,
     check_description_conflict,
     create_issue,
     get_issue,
@@ -330,10 +335,36 @@ STALL_NOT_ATTEMPTED_PREFIX = f"{SPLIT_NOT_ATTEMPTED_PREFIX} wave stalled"
 # The needs-attention reason an interrupted-revision hold writes (§5.12). The prefix is what
 # a later run keys on to tell the hold's flag from any other needs-attention reason.
 INTERRUPTED_HOLD_REASON_PREFIX = "Revision interrupted:"
-INTERRUPTED_HOLD_REASON = (
-    f"{INTERRUPTED_HOLD_REASON_PREFIX} the task body changed but the review never recorded "
-    "auto_revised, so the rewrite was not re-reviewed. The description was left "
-    "as it was; re-run the pipeline on this item or review the local revision by hand."
+# A changed body that no review is recorded to have scored (#366): the next pipeline run does
+# not help here. It re-fetches the item from Jira, overwriting the task and its original, so it
+# clears the hold only by discarding the local text. A re-review of the local text does help
+# once its review records reviewed_body_sha256. {review_cmd} names the type explicitly.
+_UNREVIEWED_HOLD_REMEDY = (
+    "The description was left as it was. To publish this text, review it ({review_cmd}) "
+    "and submit again, or submit interactively; a pipeline re-run re-fetches the item from "
+    "Jira and discards the local text."
+)
+UNREVIEWED_HOLD_REASON = (
+    f"{INTERRUPTED_HOLD_REASON_PREFIX} the task body differs from the original and no review "
+    "of this text is recorded ({evidence}). " + _UNREVIEWED_HOLD_REMEDY
+)
+UNREVIEWED_NO_DIGEST = "auto_revised is false and the review carries no reviewed_body_sha256"
+UNREVIEWED_DIGEST_MISMATCH = (
+    "auto_revised is false and the body differs from the reviewed text: the review's "
+    "reviewed_body_sha256 does not match it"
+)
+# auto_revised true, but the review scored another text: a revise pass whose re-review never
+# ran, or an edit made after the re-review.
+REVIEWED_BODY_MISMATCH_HOLD_REASON = (
+    f"{INTERRUPTED_HOLD_REASON_PREFIX} the task body differs from the reviewed text: the "
+    "review's reviewed_body_sha256 does not match it, so the current text was not reviewed. "
+    + _UNREVIEWED_HOLD_REMEDY
+)
+# A present review the schema rejects says nothing about which text it scored.
+UNREADABLE_REVIEW_HOLD_REASON = (
+    f"{INTERRUPTED_HOLD_REASON_PREFIX} the task body differs from the original and its review "
+    "does not pass the review schema, so nothing shows this text was reviewed. "
+    + _UNREVIEWED_HOLD_REMEDY
 )
 # A later revise pass cut off after its body edit (AISDLC-275): auto_revised is already true
 # from the pass before, so only the per-pass marker shows the interruption.
@@ -412,6 +443,94 @@ def _interrupted_revise_pass(review_data, launched):
     if review_data.get("auto_revised"):
         return launched, None
     return None
+
+
+def _interrupted_hold(review_data, interrupted_pass, current_body_sha256, review_cmd):
+    """``(reason, error, note)`` of the interrupted-revision hold (§5.12) for an existing item
+    whose task body differs from its original, under a hold switch, or None when the body may
+    be published. ``review_data`` is the validated review, None for a present review that does
+    not pass the schema; ``interrupted_pass`` is _interrupted_revise_pass's answer.
+
+    The hold asks whether the body on disk is the text a review scored (#366). A review that
+    records ``reviewed_body_sha256`` answers it directly: equal to the body's digest, nothing is
+    held, whatever ``auto_revised`` and the per-pass marker say; unequal, the body is held. A
+    review without it keeps the proxies: ``auto_revised`` false, or a revise pass the pipeline
+    launched and never saw complete. A review already carrying the hold is the caller's to hold
+    again, whatever this returns."""
+    if review_data is None:
+        return (
+            UNREADABLE_REVIEW_HOLD_REASON.format(review_cmd=review_cmd),
+            f"{REVISION_INTERRUPTED_PREFIX} review does not pass the schema",
+            "revision interrupted (review unreadable)",
+        )
+    reviewed = review_data.get("reviewed_body_sha256")
+    auto_revised = review_data.get("auto_revised", False)
+    if reviewed is not None:
+        if reviewed == current_body_sha256:
+            return None
+        if auto_revised:
+            reason = REVIEWED_BODY_MISMATCH_HOLD_REASON.format(review_cmd=review_cmd)
+        else:
+            reason = UNREVIEWED_HOLD_REASON.format(
+                evidence=UNREVIEWED_DIGEST_MISMATCH, review_cmd=review_cmd
+            )
+        return (
+            reason,
+            f"{REVISION_INTERRUPTED_PREFIX} body differs from the reviewed text"
+            " (reviewed_body_sha256 mismatch)",
+            "revision interrupted (body differs from the reviewed text)",
+        )
+    if not auto_revised:
+        return (
+            UNREVIEWED_HOLD_REASON.format(evidence=UNREVIEWED_NO_DIGEST, review_cmd=review_cmd),
+            f"{REVISION_INTERRUPTED_PREFIX} auto_revised false, no reviewed_body_sha256",
+            "revision interrupted (auto_revised false)",
+        )
+    if interrupted_pass is not None:
+        launched, marker = interrupted_pass
+        marker_text = (
+            "the auto_revised_cycle marker is missing"
+            if marker is None
+            else f"the last completed pass is {marker}"
+        )
+        return (
+            INTERRUPTED_PASS_HOLD_REASON.format(launched=launched, marker_text=marker_text),
+            f"{REVISION_INTERRUPTED_PREFIX} revise pass {launched} never completed"
+            f" (auto_revised_cycle {'missing' if marker is None else marker})",
+            f"revision interrupted (revise pass {launched} never completed)",
+        )
+    return None
+
+
+def _foreign_reason(reason):
+    """The part of a needs_attention_reason written by someone other than the
+    interrupted-revision hold: the text before the hold's own ``Revision interrupted:`` reason
+    (all of it when there is none), stripped of the ``"; "`` joining them; '' when the reason
+    starts with the hold's."""
+    text = str(reason or "")
+    index = text.find(INTERRUPTED_HOLD_REASON_PREFIX)
+    if index >= 0:
+        text = text[:index].strip().removesuffix(";")
+    return text.strip()
+
+
+def _with_prior_reason(prior, reason):
+    """The needs_attention_reason a hold records: ``reason`` appended to the flag reason the
+    review already carries (``prior``; its foreign part only) with ``"; "``, the separator
+    other flag reasons are joined with, so a flag of another source is not overwritten. A lift
+    gives the foreign part back (_foreign_reason)."""
+    foreign = _foreign_reason(prior)
+    return f"{foreign}; {reason}" if foreign else reason
+
+
+def _lax_review(review_path):
+    """The review's frontmatter read without the schema ({} when unreadable): for a review the
+    schema rejects, whose recorded hold and flag still count."""
+    try:
+        data, _ = read_frontmatter(review_path)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _stale_verdict_labels(cfg, original_labels):
@@ -1992,13 +2111,16 @@ def main():
 
         # For existing items, check if content has changed
         body_changed = False  # evidence of a rewrite: an original on disk that differs
+        current_body_sha256 = None  # the digest the review's reviewed_body_sha256 must equal
         if is_existing:
             original_path = os.path.join(args.artifacts_dir, cfg["originals_dir"], f"{item_id}.md")
             if os.path.exists(original_path):
                 with open(original_path, encoding="utf-8") as f:
                     original_body = strip_metadata(f.read())
                 with open(task_path, encoding="utf-8") as f:
-                    current_body = strip_metadata(f.read())
+                    task_text = f.read()
+                current_body = strip_metadata(task_text)
+                current_body_sha256 = body_sha256(task_text)
                 body_changed = original_body.strip() != current_body.strip()
                 if not body_changed:
                     no_change_labels = _build_labels(
@@ -2054,6 +2176,13 @@ def main():
         # marker behind the last pass the pipeline launched for the item is held the same
         # way, and so is a launched pass whose marker is missing altogether (absent, null,
         # negative or not an int). Without a recorded pass the auto_revised rule alone applies.
+        #
+        # Which text a review scored (#366): both signals above are proxies for "is the body
+        # on disk the text a review scored". A review recording reviewed_body_sha256 answers
+        # that directly (_interrupted_hold): equal to the body's digest, the body is published
+        # -- a human revision a re-review scored included -- and unequal, it is held. A review
+        # without it keeps the proxies. A present review that does not pass the schema says
+        # nothing about the text, so a changed body is held under it too.
         interrupted_pass = (
             _interrupted_revise_pass(review_data, revise_passes.get(item_id))
             if review_data
@@ -2067,47 +2196,37 @@ def main():
         # without --hold-interrupted) takes the update path and publishes the held
         # rewrite, which is why every non-interactive invocation must pass one. The
         # recorded hold is enough on its own: a later-pass hold rests on the pipeline
-        # state, which a re-run in another workspace does not have.
-        already_held = bool(review_data) and str(review_data.get("error") or "").startswith(
-            REVISION_INTERRUPTED_PREFIX
-        )
-        if (
-            hold_interrupted
-            and is_existing
-            and body_changed
-            and review_data
-            and (
-                not review_data.get("auto_revised", False)
-                or interrupted_pass is not None
-                or already_held
-            )
-        ):
-            if not review_data.get("auto_revised", False):
-                reason = INTERRUPTED_HOLD_REASON
-                hold_error = f"{REVISION_INTERRUPTED_PREFIX} auto_revised never recorded"
-                hold_note = "revision interrupted (auto_revised false)"
-            elif interrupted_pass is not None:
-                launched, marker = interrupted_pass
-                marker_text = (
-                    "the auto_revised_cycle marker is missing"
-                    if marker is None
-                    else f"the last completed pass is {marker}"
-                )
-                reason = INTERRUPTED_PASS_HOLD_REASON.format(
-                    launched=launched, marker_text=marker_text
-                )
-                hold_error = (
-                    f"{REVISION_INTERRUPTED_PREFIX} revise pass {launched} never completed"
-                    f" (auto_revised_cycle {'missing' if marker is None else marker})"
-                )
-                hold_note = f"revision interrupted (revise pass {launched} never completed)"
-            else:
+        # state, which a re-run in another workspace does not have, and it holds whatever
+        # reviewed_body_sha256 says: the first hold overwrote the verdict, and the way out is
+        # a re-review, which records a digest afresh.
+        recorded = review_data if review_data else _lax_review(review_path)
+        already_held = str(recorded.get("error") or "").startswith(REVISION_INTERRUPTED_PREFIX)
+        hold = None
+        if hold_interrupted and is_existing and body_changed:
+            if already_held:
                 # Held by an earlier submit; the record on the review stands as written.
-                reason = str(review_data.get("needs_attention_reason") or "") or (
-                    INTERRUPTED_HOLD_REASON
+                hold = (
+                    str(recorded.get("needs_attention_reason") or "")
+                    or f"{INTERRUPTED_HOLD_REASON_PREFIX} held by an earlier submit",
+                    str(recorded.get("error")),
+                    "revision interrupted (held by an earlier submit)",
                 )
-                hold_error = str(review_data.get("error"))
-                hold_note = "revision interrupted (held by an earlier submit)"
+            else:
+                hold = _interrupted_hold(
+                    review_data,
+                    interrupted_pass,
+                    current_body_sha256,
+                    f"/rfe-review --type {type_name} {item_id}",
+                )
+        if hold is not None:
+            reason, hold_error, hold_note = hold
+            # The hold's reason is appended to a flag of another source, not written over it
+            # (a lift gives that flag back); the comment carries the hold's reason alone.
+            recorded_reason = (
+                reason
+                if already_held or not recorded.get("needs_attention")
+                else _with_prior_reason(recorded.get("needs_attention_reason"), reason)
+            )
             review_path = _find_review(args.artifacts_dir, item_id, cfg)
             # The planning path runs under --dry-run too: record the hold on the review
             # only when the run is real (CodeRabbit on #210). `pass: false` is what makes
@@ -2116,20 +2235,22 @@ def main():
             # review (restored from the results repository) still passes with no error.
             # The review's pass was given on the body before the rewrite anyway.
             if review_path and not args.dry_run and not already_held:
+                hold_fields = {
+                    "pass": False,
+                    # The run report maps this prefix to blocked_reason, which
+                    # bootstrap_snapshot reads as not processed, as the live
+                    # snapshot says (RHAIFIRST-571).
+                    "error": hold_error,
+                    "needs_attention": True,
+                    "needs_attention_reason": recorded_reason,
+                }
                 try:
-                    update_frontmatter(
-                        review_path,
-                        {
-                            "pass": False,
-                            # The run report maps this prefix to blocked_reason, which
-                            # bootstrap_snapshot reads as not processed, as the live
-                            # snapshot says (RHAIFIRST-571).
-                            "error": hold_error,
-                            "needs_attention": True,
-                            "needs_attention_reason": reason,
-                        },
-                        cfg["review_schema"],
-                    )
+                    if review_data:
+                        update_frontmatter(review_path, hold_fields, cfg["review_schema"])
+                    else:
+                        # The schema already rejects this review, so the validated writer
+                        # would refuse the record; check_resume reads it laxly all the same.
+                        update_frontmatter_unvalidated(review_path, hold_fields)
                 except Exception as e:
                     # A hold that is not on disk is no hold: the next run would skip the
                     # item on its still-passing review and nothing would ever redo it
@@ -2145,9 +2266,10 @@ def main():
                         (item_id, f"interrupted-revision hold could not be recorded: {e}")
                     )
                     _finish(args, type_name, type_label, submit_errors)
-            review_data["pass"] = False
-            review_data["needs_attention"] = True
-            review_data["needs_attention_reason"] = reason
+            if review_data:
+                review_data["pass"] = False
+                review_data["needs_attention"] = True
+                review_data["needs_attention_reason"] = recorded_reason
             # The review's verdicts were given on the body before the rewrite, so they
             # say nothing about the body in the task file now: the held entry carries the
             # needs-attention label only, no verdict labels, and the rubric-pass and
@@ -2207,10 +2329,17 @@ def main():
             labels = []
             strip_labels = _stale_verdict_labels(cfg, original_labels)
             held_reason = str(review_data.get("needs_attention_reason") or "")
-            if held_reason.startswith(INTERRUPTED_HOLD_REASON_PREFIX):
+            foreign_reason = _foreign_reason(held_reason)
+            if INTERRUPTED_HOLD_REASON_PREFIX in held_reason and not foreign_reason:
                 lift_fields.update({"needs_attention": False, "needs_attention_reason": None})
                 strip_labels.append(f"{cfg['label_prefix']}-needs-attention")
                 attn_reason = None
+            elif INTERRUPTED_HOLD_REASON_PREFIX in held_reason:
+                # The hold appended its reason to someone else's flag: the flag stays, label
+                # included, with that reason alone.
+                lift_fields["needs_attention_reason"] = foreign_reason
+                labels.append(f"{cfg['label_prefix']}-needs-attention")
+                attn_reason = foreign_reason
             elif review_data.get("needs_attention"):
                 # Someone else's needs-attention flag stays, label included.
                 labels.append(f"{cfg['label_prefix']}-needs-attention")
