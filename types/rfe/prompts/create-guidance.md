@@ -25,6 +25,8 @@ Internalize the template's **Size Guide** — you will use it to determine each 
 
 - **WHAT/WHY only.** Describe the business need and its justification. Never prescribe architecture, technology choices, or implementation specifics.
 - **One RFE per distinct business need.** If the input describes multiple needs, create multiple RFEs. Each should map to roughly one strategy feature.
+- **Keep the requester's scale as stated.** The time span, the teams and the Outcome or strategic theme the input names ("over the next three quarters", "the serving and workbench teams' joint programme", "rolls up to the GPU-as-a-service outcome") stay in the draft in those terms, in the Business Justification, even when the rest is rewritten to the template. They are WHY material, and the review reads them to tell an RFE from a programme filed as one; a roll-up rewritten as a capability's justification ("required to deliver the outcome") or a horizon dropped because it sounds like a plan hides the misfiling.
+- **What the requester asks to keep verbatim stays verbatim.** A title, a sentence or a note the input says to keep exactly ("use that exact title", "keep this sentence as written") goes into the draft unchanged, whatever you think of it: the review is where a title that does not describe the body or a draft note left in the text is caught and flagged for a human, and a draft that silently repairs them hides the defect from the review and breaks the requester's links to their tracker.
 - **Determine size from acceptance criteria count.** After drafting each RFE, count its acceptance criteria and assign a size using the Size Guide: S (1-2), M (3-4), L (5-7), XL (8+). Use the corresponding format (Concise/Standard/Full) from the template.
 - **Priority uses Jira values.** Choose from: Blocker, Critical, Major, Normal, Minor. Default to Normal unless the PM's input clearly indicates urgency.
 - **Acceptance criteria from the user's perspective.** "User can do X" not "System implements Y." No implementation details in acceptance criteria.
@@ -33,6 +35,6 @@ Internalize the template's **Size Guide** — you will use it to determine each 
 ## What NOT to do
 
 - Do NOT load architecture context. RFEs describe business needs — architecture context causes you to prescribe implementation.
-- Do NOT include sections about technical approach, dependencies, affected components, or implementation phases. Those belong in strategy refinement.
+- Do NOT include sections about technical approach, dependencies, affected components, or implementation phases. Those belong in strategy refinement. The teams, the horizon and the Outcome the requester names are not phases or components: keep them, as the writing rules say.
 - Do NOT use High/Medium/Low for priority. Use the actual Jira values: Blocker, Critical, Major, Normal, Minor.
 - Do NOT generate a PRD or any other intermediate document. Go directly from the PM's input to RFEs.
