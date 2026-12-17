@@ -871,6 +871,11 @@ class TestSubmitTypeConfigs:
         assert "if args.auto_approve and not approved_status:" in source
         assert "transition_issue(server, user, token, jira_key, approved_status)" in source
         assert 'entry.get("jira_status") == approved_status' in source
+        # #358: the transition starts only from state_map.created; any other status an
+        # existing item carries was set by a person and is left alone, labels and all.
+        assert 'created_status = desc.get("identity.jira.state_map.created", None)' in source
+        assert "not transitioned to {approved_status}" in source
+        assert ctx.jira["state_map"].get("created") == "New"
         # The approve comment is built once, by jira_utils.approval_comment, for both writers.
         comment = read("scripts/jira_utils.py")
         assert 'f"*{comment_prefix}* This {type_label} has been automatically "' in comment

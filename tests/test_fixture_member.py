@@ -583,6 +583,7 @@ class TestRegistryFacts:
         assert member.get("identity.jira.state_map") == shipped.get("identity.jira.state_map")
         # No `approved`: the family is label-only (AISDLC-206).
         assert member.get("identity.jira.state_map") == {
+            "created": "New",
             "close_superseded": {"transition": "Closed", "resolution": "Obsolete"},
         }
         assert member.get("conventions.labels") == shipped.get("conventions.labels")

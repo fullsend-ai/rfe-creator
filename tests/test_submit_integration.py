@@ -20,6 +20,13 @@ MEMBER = "initiative-rhaistrat"
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "submit.py")
 
 
+def _move(jira, key, status):
+    """Transition ``key`` to ``status`` through the emulator's workflow (one hop)."""
+    transitions = jira.request("GET", f"/rest/api/3/issue/{key}/transitions")["transitions"]
+    tid = next(t["id"] for t in transitions if t["to"]["name"] == status)
+    jira.request("POST", f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": tid}})
+
+
 def _write(path, content):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
@@ -1881,6 +1888,31 @@ class TestSplitConflictDetection:
         assert r.returncode == 3
         assert "modified in Jira since fetch" in r.stderr
 
+    def test_a_parent_in_a_human_set_status_exits_code_6(self, art_dir, jira):
+        """#358: a parent a person moved to Stakeholder Review → exit 6, nothing written."""
+        body = "Original content."
+        jira.create("RHAIRFE-1000", "Parent RFE", body)
+        _move(jira, "RHAIRFE-1000", "Stakeholder Review")
+        _write(f"{art_dir}/rfe-originals/RHAIRFE-1000.md", body)
+        _write(f"{art_dir}/rfe-tasks/RHAIRFE-1000.md", self.PARENT_TASK)
+        _write(f"{art_dir}/rfe-tasks/RFE-001.md", self.CHILD_TASK)
+        env = {
+            **os.environ,
+            "JIRA_SERVER": jira.url,
+            "JIRA_USER": "admin",
+            "JIRA_TOKEN": "admin",
+        }
+        r = subprocess.run(
+            [sys.executable, self.SPLIT_SCRIPT, "RHAIRFE-1000", "--artifacts-dir", art_dir],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert r.returncode == 6, r.stderr
+        assert "a person put it there" in r.stderr
+        assert len(jira.search("project = RHAIRFE")) == 1  # no child created
+        assert jira.get("RHAIRFE-1000")["fields"]["status"]["name"] == "Stakeholder Review"
+
     def test_no_conflict_proceeds(self, art_dir, jira):
         """Parent unchanged in Jira → no conflict exit."""
         body = "Original content."
@@ -1925,6 +1957,28 @@ class TestSplitConflictDetection:
         # Check needs-attention label was added
         issue = jira.get("RHAIRFE-1000")
         assert "rfe-creator-needs-attention" in issue["fields"]["labels"]
+
+    def test_submit_holds_a_split_across_a_human_set_status(self, art_dir, jira):
+        """#358: submit.py records a parent in a human-set status as a refused split: the
+        needs-attention label and comment, the review marker, no child, no close."""
+        body = "Original content."
+        jira.create("RHAIRFE-1000", "Parent RFE", body)
+        _move(jira, "RHAIRFE-1000", "Stakeholder Review")
+        _write(f"{art_dir}/rfe-originals/RHAIRFE-1000.md", body)
+        _write(f"{art_dir}/rfe-tasks/RHAIRFE-1000.md", self.PARENT_TASK)
+        _write(f"{art_dir}/rfe-tasks/RFE-001.md", self.CHILD_TASK)
+        _write(f"{art_dir}/rfe-reviews/RHAIRFE-1000-review.md", _review("RHAIRFE-1000"))
+        r = _run_submit(art_dir, jira.url)
+        assert r.returncode == 0, r.stderr  # continues after the refusal
+        assert "Split refused — status set outside the pipeline" in r.stdout
+        fm = _read_frontmatter(f"{art_dir}/rfe-reviews/RHAIRFE-1000-review.md")
+        assert fm["needs_attention"] is True
+        assert "a status a person set" in fm["needs_attention_reason"]
+        assert fm["error"] == "split_refused: human-set status"
+        issue = jira.get("RHAIRFE-1000")
+        assert "rfe-creator-needs-attention" in issue["fields"]["labels"]
+        assert issue["fields"]["status"]["name"] == "Stakeholder Review"
+        assert len(jira.search("project = RHAIRFE")) == 1
 
 
 class TestSplitFieldInheritance:
@@ -2624,6 +2678,34 @@ class TestApprovedTransition:
         assert r.returncode == 0, r.stderr
         assert "Already Approved, skipping transition" in r.stdout
         assert "Transitioned to Approved" not in r.stdout
+
+    def test_a_human_set_status_is_not_crossed(self, art_dir, jira):
+        """#358: an existing item a person moved to Stakeholder Review passes review and gets
+        its labels, but --auto-approve leaves the status alone: the pipeline transitions only
+        from the status it creates items in (state_map.created)."""
+        body = "Original."
+        jira.create("RHAIRFE-1234", "Test RFE", body)
+        _move(jira, "RHAIRFE-1234", "Stakeholder Review")
+        _write(f"{art_dir}/rfe-originals/RHAIRFE-1234.md", body)
+        _write(
+            f"{art_dir}/rfe-tasks/RHAIRFE-1234.md",
+            "---\nrfe_id: RHAIRFE-1234\ntitle: Test RFE\n"
+            "priority: Major\nstatus: Ready\n---\nRevised.",
+        )
+        _write(
+            f"{art_dir}/rfe-reviews/RHAIRFE-1234-review.md",
+            _review("RHAIRFE-1234", auto_revised="true"),
+        )
+        r = _run_submit(art_dir, jira.url, ["--auto-approve"])
+        assert r.returncode == 0, r.stderr
+        assert (
+            "RHAIRFE-1234: Left in Stakeholder Review (set outside the pipeline); "
+            "not transitioned to Approved"
+        ) in r.stdout
+        assert "Transitioned to Approved" not in r.stdout
+        issue = jira.get("RHAIRFE-1234")
+        assert issue["fields"]["status"]["name"] == "Stakeholder Review"
+        assert "rfe-creator-autofix-rubric-pass" in issue["fields"]["labels"]
 
     def test_no_flag_no_transition(self, art_dir, jira):
         """Without --auto-approve → no transition even with passing review."""
