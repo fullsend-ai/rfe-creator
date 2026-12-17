@@ -886,8 +886,8 @@ parent_key - ...`, never fatal) and left in Jira:
 
 ### Needs-attention source
 
-Every `<type>-review` schema carries two optional fields (AISDLC-442) after `before_scores`, shared by all
-types, declared without a `default` (as `type` / `tracker_ref`), so a review that never sets them
+Every `<type>-review` schema carries the optional `needs_attention_source` and
+`needs_attention_dimension` (AISDLC-442) after `before_scores`, shared by all types, declared without a `default` (as `type` / `tracker_ref`), so a review that never sets them
 stays byte-identical:
 
 | Field | Values | Written by |
@@ -914,6 +914,20 @@ being cleared — see N8 in
 The eval check `needs_attention_source_recorded` accepts only the type's declared dimensions plus
 `rubric`, `classification` and `agent` (no `alignment` on an RFE review), while the schema enum
 stays the shared five values.
+
+### Reviewed text digest
+
+Every `<type>-review` schema carries the optional `reviewed_body_sha256`, shared by all types and
+declared without a `default`, so a review that never sets it stays byte-identical:
+
+| Field | Values | Written by |
+|---|---|---|
+| `reviewed_body_sha256` | 64 lower-case hex digits: `jira_utils.body_sha256` of the text the review scored (`strip_metadata(text).strip()`, UTF-8) | `filter_for_revision.py`, at both orchestrators (the dispatcher's REVIEW, REASSESS_RESTORE and SPLIT_REVIEW seams; the review skill's Step 3.5 and 4e), from the staged copy the assess agent scored (`tmp/rfe-assess/single/<ID>.md`, `prep_assess.SINGLE_DIR`), onto a review that validated and carries no `error`. A missing copy or a failed write leaves the review without it. The review and revise agents, `preserve_review_state.py` and `check_revised.py` never write it |
+
+Consumer: `submit.py`'s interrupted-revision hold under `--auto-approve` / `--hold-interrupted`
+(`docs/state-machine/pipeline-correctness-reference.md` §5.12). For an existing item whose body
+changed, a digest equal to the body's publishes the body, an unequal one holds it, and a review
+without the digest falls back to the `auto_revised` rule.
 
 ## Generated eval configs (§4.5)
 

@@ -1303,9 +1303,10 @@ def advance(state, dry_run=False):
         if not dry_run:
             cycle = state.get("reassess_cycle", 0)
             if cycle >= 2:
-                # Last cycle: no further revision (it would go unreviewed), but the filter's
-                # regression rule must still run — a second revision that scored below
-                # before_score becomes autorevise_reject instead of shipping as revise.
+                # Last cycle: no further revision (it would go unreviewed), but the filter must
+                # still run — its regression rule turns a second revision that scored below
+                # before_score into autorevise_reject instead of shipping as revise, and it
+                # stamps reviewed_body_sha256 onto the cycle-2 re-reviews submit reads (#366).
                 reassess_ids = _read_ids("tmp/pipeline-reassess-ids.txt")
                 if reassess_ids:
                     _run_script(f"python3 scripts/filter_for_revision.py {' '.join(reassess_ids)}")

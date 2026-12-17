@@ -63,7 +63,7 @@ When `--headless` was parsed from the arguments (the `/rfe-speedrun` Phase 3 han
 python3 scripts/submit.py {TYPE_FLAG} --hold-interrupted [--dry-run] [--artifacts-dir artifacts]
 ```
 
-The interactive form passes neither `--auto-approve` nor `--hold-interrupted`: a user who edited the task file by hand before invoking this skill is making a manual revision and expects the update. Every non-interactive run must pass one of the two — under either, an existing item whose body changed while its review never recorded `auto_revised` is held for a human instead of published (`docs/state-machine/pipeline-correctness-reference.md` §5.12) — and `--hold-interrupted` is the one this skill passes; `--auto-approve` belongs to the production job that calls the script directly and is never passed here.
+The interactive form passes neither `--auto-approve` nor `--hold-interrupted`: a user who edited the task file by hand before invoking this skill is making a manual revision and expects the update. Every non-interactive run must pass one of the two — under either, an existing item whose changed body is not the text its review scored (`reviewed_body_sha256`) is held for a human instead of published, and a review without that digest falls back to `auto_revised`: the body is held while the review never recorded it (`docs/state-machine/pipeline-correctness-reference.md` §5.12) — and `--hold-interrupted` is the one this skill passes; `--auto-approve` belongs to the production job that calls the script directly and is never passed here.
 
 ## Step 2: Report Results
 

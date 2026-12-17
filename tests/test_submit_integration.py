@@ -50,6 +50,33 @@ def art_dir(tmp_path):
     os.chdir(orig)
 
 
+@pytest.fixture
+def cwd_art_dir(tmp_path):
+    """A working directory laid out as the pipeline runs: ``artifacts/<dirs>`` under cwd.
+
+    filter_for_revision.py resolves ``artifacts/<reviews>`` and the staged copy
+    ``tmp/rfe-assess/single`` from cwd, so the stamp end-to-end tests run from here and pass
+    ``artifacts`` as submit's --artifacts-dir. Yields the cwd."""
+    for d in ["rfe-tasks", "rfe-reviews", "rfe-originals"]:
+        os.makedirs(tmp_path / "artifacts" / d)
+    orig = os.getcwd()
+    os.chdir(tmp_path)
+    yield str(tmp_path)
+    os.chdir(orig)
+
+
+FILTER_SCRIPT = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "scripts", "filter_for_revision.py")
+)
+
+
+def _run_filter(cwd, *ids):
+    """Run filter_for_revision.py, the stamp writer, as both orchestrators do."""
+    return subprocess.run(
+        [sys.executable, FILTER_SCRIPT, *ids], capture_output=True, text=True, cwd=cwd
+    )
+
+
 def _run_submit(artifacts_dir, server_url, extra_flags=None):
     """Run submit.py (non-dry-run) against the jira-emulator."""
     env = {
@@ -520,11 +547,13 @@ _HOLD_SWITCHES = pytest.mark.parametrize(
 
 
 class TestInterruptedRevisionHold:
-    """An existing item whose body changed while its review still says
-    ``auto_revised: false`` is an interrupted revision (the revise agent sets that flag
-    as its last action, AISDLC-50). Under --auto-approve or --hold-interrupted (the
-    non-interactive switches) the rewrite is held, not published; an interactive submit,
-    which passes neither, keeps the update path."""
+    """Under --auto-approve or --hold-interrupted (the non-interactive switches) an existing
+    item whose changed body is not the text its review scored is held, not published; an
+    interactive submit, which passes neither, keeps the update path. The review's
+    ``reviewed_body_sha256`` (#366, stamped by filter_for_revision.py) decides when present.
+    Without it the ``auto_revised`` rule stands: a body that changed while the review still
+    says ``auto_revised: false`` is an interrupted revision (the revise agent sets that flag
+    as its last action, AISDLC-50)."""
 
     ORIGINAL = "## Problem\n\nOriginal content.\n"
     REWRITE = "## Problem\n\nRewritten by the revise agent, never re-reviewed.\n"
@@ -1207,6 +1236,48 @@ class TestInterruptedRevisionHold:
         assert "revision interrupted" in r.stdout
         assert "RHAIRFE-1234: Updated" not in r.stdout
         assert "Original content." in self._desc_text(jira.get("RHAIRFE-1234"))
+
+    def _stage_and_filter(self, cwd):
+        """Stage the task as prep_assess does (the copy the assess agent scores), then run
+        the real filter, which stamps the review from that copy."""
+        with open(f"{cwd}/artifacts/rfe-tasks/RHAIRFE-1234.md") as f:
+            _write(f"{cwd}/tmp/rfe-assess/single/RHAIRFE-1234.md", f.read())
+        r = _run_filter(cwd, "RHAIRFE-1234")
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == ""  # a passing review is not sent to revision
+        fm = _read_frontmatter(f"{cwd}/artifacts/rfe-reviews/RHAIRFE-1234-review.md")
+        assert len(fm["reviewed_body_sha256"]) == 64
+
+    def test_the_filter_stamp_publishes_a_reviewed_human_revision(self, cwd_art_dir, jira):
+        """End to end with the real writer: the filter stamps the scored copy, and a
+        non-interactive submit publishes the body a person edited and the review scored."""
+        base = f"{cwd_art_dir}/artifacts"
+        self._seed(base, jira, auto_revised="false")
+        self._stage_and_filter(cwd_art_dir)
+        r = _run_submit("artifacts", jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted" not in r.stdout
+        assert "RHAIRFE-1234: Updated" in r.stdout
+        issue = jira.get("RHAIRFE-1234")
+        assert "Rewritten" in self._desc_text(issue)
+        assert "rfe-creator-needs-attention" not in issue["fields"]["labels"]
+        fm = _read_frontmatter(f"{base}/rfe-reviews/RHAIRFE-1234-review.md")
+        assert fm.get("error") is None
+
+    def test_the_filter_stamp_holds_a_body_edited_after_it(self, cwd_art_dir, jira):
+        base = f"{cwd_art_dir}/artifacts"
+        self._seed(base, jira, auto_revised="false")
+        self._stage_and_filter(cwd_art_dir)
+        with open(f"{base}/rfe-tasks/RHAIRFE-1234.md", "a") as f:
+            f.write("\nAn edit made after the review scored the text.\n")
+        r = _run_submit("artifacts", jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (body differs from the reviewed text)" in r.stdout
+        assert "RHAIRFE-1234: Updated" not in r.stdout
+        assert "Original content." in self._desc_text(jira.get("RHAIRFE-1234"))
+        fm = _read_frontmatter(f"{base}/rfe-reviews/RHAIRFE-1234-review.md")
+        assert fm["pass"] is False
+        assert fm["error"].startswith("revision_interrupted:")
 
     def test_an_unreadable_review_holds_a_changed_body(self, art_dir, jira):
         """A present review that does not pass the schema (here, a consumer's view of a field

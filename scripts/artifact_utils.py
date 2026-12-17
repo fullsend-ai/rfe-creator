@@ -363,7 +363,7 @@ def _review_schema(desc):
             "reviewed_body_sha256": {
                 "type": "string",
                 "required": False,
-                "pattern": r"^[0-9a-f]{64}$",
+                "pattern": r"^[0-9a-f]{64}\Z",
             },
         }
     )

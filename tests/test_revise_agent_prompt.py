@@ -79,6 +79,18 @@ class TestFrontmatterSetIsLast:
             " last write."
         )
 
+    def test_never_writes_the_reviewed_body_digest(self, kind):
+        """#366: the pipeline stamps reviewed_body_sha256 from the copy the assess agent
+        scored (filter_for_revision.py); a revise agent that wrote it would vouch for text no
+        review scored, and submit's hold would publish it."""
+        text = _text(kind)
+        assert (
+            "Never set, copy or carry `reviewed_body_sha256`: the pipeline stamps it after the"
+            " review wave, from the copy of the text the assess agent scored." in text
+        )
+        commands = re.findall(r"^python3 scripts/\S+.*$", text, re.M)
+        assert not any("reviewed_body_sha256" in c for c in commands)
+
     def test_step_two_points_at_the_final_step(self, kind):
         """The Step 2 rules refer forward to the frontmatter step by its new number."""
         text = _text(kind)

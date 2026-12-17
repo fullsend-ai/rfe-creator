@@ -254,13 +254,13 @@ python3 scripts/preserve_review_state.py restore <all_reassess_IDs_from_file>
 python3 scripts/filter_for_revision.py <all_reassess_IDs_from_file>
 ```
 
-Launch revise agents for the IDs returned (if any) as in Step 3.5 with `{REVISE_CYCLE}=<N+1>`, wait for all, then run the batch flag fix:
+In the first cycle (the counter read before it showed 0), launch revise agents for the IDs returned (if any) as in Step 3.5 with `{REVISE_CYCLE}=<N+1>` and wait for all. In the second cycle launch no revise agents: a revision launched now would never be re-reviewed, exactly as the dispatcher launches none at its cap; the filter above still ran for its regression rule and the stamp. In both cycles then run the batch flag fix:
 
 ```bash
 python3 scripts/check_revised.py --batch {TYPE_FLAG} --clear-addressed-attention --ids-file tmp/{STATE_PREFIX}review-reassess-ids.txt
 ```
 
-After cycle 2, stop regardless of results.
+After the second cycle, stop.
 
 ## Review Step 5: Finalize
 

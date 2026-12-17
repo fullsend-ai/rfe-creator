@@ -224,7 +224,7 @@
     "reviewed_body_sha256": {
       "type": "string",
       "required": false,
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}\\Z"
     }
   },
   "initiative-rhaistrat-task": {
@@ -441,7 +441,7 @@
     "reviewed_body_sha256": {
       "type": "string",
       "required": false,
-      "pattern": "^[0-9a-f]{64}$"
+      "pattern": "^[0-9a-f]{64}\\Z"
     },
     "alignment": {
       "type": "string",

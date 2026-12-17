@@ -267,6 +267,32 @@ def test_restore_forges_no_marker_the_agent_never_wrote(workdir):
     assert "auto_revised_cycle" not in open(prs.review_path(item_id)).read()
 
 
+@pytest.mark.parametrize("item_id,id_field,reviews_dir,scores", CASES)
+def test_reviewed_body_digest_is_neither_saved_nor_restored(
+    workdir, item_id, id_field, reviews_dir, scores
+):
+    """#366 (decision 4): the saved digest would be the previous cycle's by construction, so
+    restoring it would plant a stale stamp on a re-review a late agent write left without
+    one (a false hold). Each wave's filter stamps its own; the state file never carries it."""
+    old, new = "a" * 64, "b" * 64
+    _write(prs.review_path(item_id), _revised_review(id_field, item_id, scores, True))
+    _set(item_id, reviewed_body_sha256=old)
+    prs.save(item_id)
+    assert "reviewed_body_sha256" not in json.load(open(prs.state_path(item_id)))
+
+    # A fresh review without a stamp stays without one.
+    _write(prs.review_path(item_id), _fresh_review(id_field, item_id, scores))
+    prs.restore(item_id, keep_state=True)
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert "reviewed_body_sha256" not in data
+
+    # A fresh review's own stamp is kept as it is.
+    _set(item_id, reviewed_body_sha256=new)
+    prs.restore(item_id)
+    data, _ = read_frontmatter(prs.review_path(item_id))
+    assert data["reviewed_body_sha256"] == new
+
+
 def test_reconcile_restore_keeps_a_later_pass_marker(workdir):
     """REASSESS_REVISE completes pass 1 after REASSESS_RESTORE re-applied pass 0's marker;
     the COLLECT reconcile re-applies the same state file and must not lower it back."""

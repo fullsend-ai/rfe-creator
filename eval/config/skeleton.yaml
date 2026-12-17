@@ -191,7 +191,8 @@ outputs:
           needs_attention_source (feasibility/alignment/rubric/classification/agent, optional),
           needs_attention_dimension (a score field, optional),
           scores.${gen.score_fields_slash} (each 0-2),
-          before_score, before_scores (pre-revision scores).
+          before_score, before_scores (pre-revision scores),
+          reviewed_body_sha256 (digest of the scored text, optional).
         ${fragment.outputs.review_files}
         {ID}-split-status.yaml: Written only for splits; contains
           action (split/no-split), children list, reason.

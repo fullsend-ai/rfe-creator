@@ -27,6 +27,9 @@ Reviewed contract changes so far:
     hex digits, no `default`), the digest of the body the review scored, read by submit.py's
     interrupted-revision hold. Without a default, apply_defaults never writes it, so no
     stored artifact changes until a writer stamps it.
+  * #366 (PR-B): the `reviewed_body_sha256` pattern is anchored with `\\Z` instead of `$`, so
+    a digest followed by a trailing newline no longer validates. The one-character change of
+    that pattern is the whole diff; filter_for_revision.py now stamps the field.
 """
 
 import difflib
