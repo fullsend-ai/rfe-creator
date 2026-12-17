@@ -156,6 +156,7 @@ eval:
     recommendation_consistency: { min_pass_rate: 1.0 }
     revision_flag_consistency: { min_pass_rate: 1.0 }
     needs_attention_expectation: { min_pass_rate: 1.0 }
+    needs_attention_source_recorded: { min_pass_rate: 1.0 }
     revision_coverage: { min_pass_rate: 0.92 }
     pipeline_flow: { min_pass_rate: 1.0 }
     architecture_context_used: { min_pass_rate: 0.85 }

@@ -636,6 +636,91 @@ judges:
           len(errors) == 0,
           "; ".join(errors[:5]) if errors else f"{len(reviews)} reviews: needs_attention={expected} as expected",
       )
+  - name: needs_attention_source_recorded
+    description: |
+      Verify every review the agent flagged records where the flag comes
+      from, as the type's review rules require: a review with
+      needs_attention=true carries a needs_attention_source from the
+      type's allowed set (['feasibility', 'rubric', 'classification', 'agent']), and, when
+      the source is `feasibility` or `rubric`, a needs_attention_dimension
+      naming one of the type's score fields. check_revised.py clears a flag
+      after a revision only when its source is `feasibility`, and the run
+      report reads the source, so a missing one goes unnoticed by the
+      other checks (they read the flag and the reason only). The review
+      and revise agents record the source; a script leaves it unset
+      (types/README.md): a review with `error` set (an agent failure, a reconcile failure, a
+      submit hold) and the cap-exhausted flag of reconcile_reviews.py (its
+      reason `Still failing after auto-revision (N reassess cycles): …` or
+      `Failing and not auto-revised: …`) are exempt. A review without the
+      flag is not checked.
+    check: |
+      import re
+
+      import yaml
+
+      allowed = ['feasibility', 'rubric', 'classification', 'agent']
+      criteria = ['what', 'why', 'open_to_how', 'not_a_task', 'right_sized']
+      # reconcile_reviews.failure_reason: the flag the COLLECT reconcile raises on an item
+      # still failing after the reassess cap, which leaves the source unset.
+      reconcile_reason = re.compile(
+          r"(Still failing after auto-revision \(\d+ reassess cycles?\)"
+          r"|Failing and not auto-revised): .+\.",
+          re.S,
+      )
+      files = outputs.get("files", {})
+      reviews = {k: v for k, v in files.items() if k.endswith("-review.md")}
+      if not reviews:
+          return (False, "No review files to check")
+      errors = []
+      flagged = 0
+      by_script = 0
+      for fname, content in sorted(reviews.items()):
+          # Frontmatter is the leading ---...--- block; split on the closing fence
+          # only, so a literal --- inside a field value cannot truncate it.
+          if not content.startswith("---"):
+              continue
+          end = content.find("\n---", 3)
+          if end == -1:
+              continue
+          try:
+              fm = yaml.safe_load(content[3:end]) or {}
+          except yaml.YAMLError:
+              continue
+          if not isinstance(fm, dict) or fm.get("needs_attention") is not True:
+              continue
+          flagged += 1
+          source = fm.get("needs_attention_source")
+          reason = str(fm.get("needs_attention_reason") or "").strip()
+          if not source:
+              if fm.get("error") or reconcile_reason.fullmatch(reason):
+                  by_script += 1
+                  continue
+              errors.append(
+                  f"{fname}: needs_attention=true without needs_attention_source"
+                  f" (reason: {reason[:120]})"
+              )
+              continue
+          if source not in allowed:
+              errors.append(f"{fname}: needs_attention_source {source!r} not in {allowed}")
+              continue
+          if source in ("feasibility", "rubric"):
+              dimension = fm.get("needs_attention_dimension")
+              if not dimension:
+                  errors.append(
+                      f"{fname}: needs_attention_source={source} without needs_attention_dimension"
+                  )
+              elif dimension not in criteria:
+                  errors.append(
+                      f"{fname}: needs_attention_dimension {dimension!r} is not a score field"
+                  )
+      if errors:
+          return (False, "; ".join(errors[:5]))
+      if not flagged:
+          return (True, f"{len(reviews)} reviews, none flagged")
+      return (
+          True,
+          f"{flagged} flagged reviews: source recorded ({by_script} raised by a script)",
+      )
   - name: classification_signal
     description: |
       Stage 2 of classification (design section 6, AISDLC-191/192): compare the
@@ -1368,6 +1453,17 @@ thresholds:
   # the judge message names the created task's title, so a title lost at create
   # time reads differently from a missed flag.
   needs_attention_expectation:
+    min_pass_rate: 1.0
+  # needs_attention_source_recorded: 1.0 by design, as the sibling consistency gates: the rules say the source
+  # is recorded whenever the flag is set, and one source-less flag is exactly
+  # the defect #367 reports. Exempt: a review with `error` set, and the
+  # cap-exhausted flag reconcile_reviews.py raises (its reason text). Measured
+  # before the revise agent recorded the source: 2026-12-15 opus-4-6/high 27/29
+  # and opus-5-5/medium 28/29, 2026-12-14 opus-4-6 27/29 and opus-5-5/medium
+  # 29/29; every miss was the revise agent's cycle-0 no-edits flag (case-021,
+  # case-025); case-023/024 were the reconcile's and exempt. First baseline
+  # with the revise-agent rule: pending.
+  needs_attention_source_recorded:
     min_pass_rate: 1.0
   # revision_coverage: with 29 cases of which 6 are tagged revision-expected (case-021 to
   # case-026), 4 of 6 revised leaves 2 failures -> 27/29 = 0.931 (pass); 3 of 6
