@@ -220,6 +220,11 @@
     "auto_revised_cycle": {
       "type": "int",
       "required": false
+    },
+    "reviewed_body_sha256": {
+      "type": "string",
+      "required": false,
+      "pattern": "^[0-9a-f]{64}$"
     }
   },
   "initiative-rhaistrat-task": {
@@ -432,6 +437,11 @@
     "auto_revised_cycle": {
       "type": "int",
       "required": false
+    },
+    "reviewed_body_sha256": {
+      "type": "string",
+      "required": false,
+      "pattern": "^[0-9a-f]{64}$"
     },
     "alignment": {
       "type": "string",
@@ -666,6 +676,11 @@
     "auto_revised_cycle": {
       "type": "int",
       "required": false
+    },
+    "reviewed_body_sha256": {
+      "type": "string",
+      "required": false,
+      "pattern": "^[0-9a-f]{64}$"
     }
   }
 }

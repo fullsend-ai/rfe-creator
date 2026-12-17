@@ -13,6 +13,7 @@ Assess:
 3. **Is the scope realistic?** Could this reasonably be delivered as a single strategy feature, or does it imply a much larger effort than described? A strategy feature is the downstream unit of planning — one initiative should map to one strategy feature that a team can plan and deliver on a single timeline. When assessing scope, weight functional coupling heavily — if workstreams cannot deliver value without each other, that is a single initiative regardless of how many teams or components are involved. Cross-team coordination makes an initiative complex, not oversized. Reserve "needs splitting" for cases where the initiative bundles genuinely independent efforts that could be planned and delivered separately.
 4. **Are the dependencies realistic?** Are the stated cross-team dependencies accurate and on track? Are there unstated dependencies that could block progress? Are prerequisite efforts (upstream KEPs, library releases, infrastructure changes) actually likely to land in time?
 5. **Are there hidden complexities?** Things the initiative author may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications, operational concerns not captured in scope.
+6. **Does the title describe the body?** The task file starts with the title line. Compare it to what the body asks for before you assess anything else: a title copied from another ticket, a stale or placeholder title, or one that names different work than the body (a chore title over a programme, or the reverse) is a defect in its own right. Say so in the **Title** line of your output and name both the title and the work the body describes; otherwise write that the title describes the body.
 
 ## Architecture Context
 
@@ -53,6 +54,7 @@ Write your assessment to `{REVIEWS_DIR}/{ID}-feasibility.md` where `{ID}` is exa
 
 ```
 ### {ID}: <title>
+**Title**: <describes the body / does not describe the body: <the title names X, the body asks for Y>>
 **Feasibility**: <feasible / infeasible / indeterminate>
 **Execution considerations**: <none / list>
 **Blockers**: <none / list>

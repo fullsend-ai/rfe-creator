@@ -13,6 +13,7 @@ Assess:
 3. **Does this align with technical strategy?** Is this going in a direction the platform supports, or does it fight the architecture?
 4. **Is the scope realistic?** Could this reasonably be delivered as a single strategy feature, or does it imply a much larger effort than described?
 5. **Are there hidden complexities?** Things the PM may not realize are hard — cross-component coordination, data migration, backwards compatibility, multi-tenancy implications?
+6. **Does the title describe the body?** The task file starts with the title line. Compare it to what the body asks for before you assess anything else: a title copied from another ticket, a stale or placeholder title, or one that names different work than the body (a bug-fix title over a capability request) is a defect in its own right. Say so in the **Title** line of your output and name both the title and the work the body describes; otherwise write that the title describes the body.
 
 ## Architecture Context
 
@@ -53,6 +54,7 @@ Write your assessment to `artifacts/rfe-reviews/{ID}-feasibility.md` where `{ID}
 
 ```
 ### RFE-NNN: <title>
+**Title**: <describes the body / does not describe the body: <the title names X, the body asks for Y>>
 **Feasibility**: <feasible / infeasible / indeterminate>
 **Strategy considerations**: <none / list of items for /strat.refine>
 **Blockers**: <none / list>

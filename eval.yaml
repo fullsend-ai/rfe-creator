@@ -636,6 +636,91 @@ judges:
           len(errors) == 0,
           "; ".join(errors[:5]) if errors else f"{len(reviews)} reviews: needs_attention={expected} as expected",
       )
+  - name: needs_attention_source_recorded
+    description: |
+      Verify every review the agent flagged records where the flag comes
+      from, as the type's review rules require: a review with
+      needs_attention=true carries a needs_attention_source from the
+      type's allowed set (['feasibility', 'rubric', 'classification', 'agent']), and, when
+      the source is `feasibility` or `rubric`, a needs_attention_dimension
+      naming one of the type's score fields. check_revised.py clears a flag
+      after a revision only when its source is `feasibility`, and the run
+      report reads the source, so a missing one goes unnoticed by the
+      other checks (they read the flag and the reason only). The review
+      and revise agents record the source; a script leaves it unset
+      (types/README.md): a review with `error` set (an agent failure, a reconcile failure, a
+      submit hold) and the cap-exhausted flag of reconcile_reviews.py (its
+      reason `Still failing after auto-revision (N reassess cycles): …` or
+      `Failing and not auto-revised: …`) are exempt. A review without the
+      flag is not checked.
+    check: |
+      import re
+
+      import yaml
+
+      allowed = ['feasibility', 'rubric', 'classification', 'agent']
+      criteria = ['what', 'why', 'open_to_how', 'not_a_task', 'right_sized']
+      # reconcile_reviews.failure_reason: the flag the COLLECT reconcile raises on an item
+      # still failing after the reassess cap, which leaves the source unset.
+      reconcile_reason = re.compile(
+          r"(Still failing after auto-revision \(\d+ reassess cycles?\)"
+          r"|Failing and not auto-revised): .+\.",
+          re.S,
+      )
+      files = outputs.get("files", {})
+      reviews = {k: v for k, v in files.items() if k.endswith("-review.md")}
+      if not reviews:
+          return (False, "No review files to check")
+      errors = []
+      flagged = 0
+      by_script = 0
+      for fname, content in sorted(reviews.items()):
+          # Frontmatter is the leading ---...--- block; split on the closing fence
+          # only, so a literal --- inside a field value cannot truncate it.
+          if not content.startswith("---"):
+              continue
+          end = content.find("\n---", 3)
+          if end == -1:
+              continue
+          try:
+              fm = yaml.safe_load(content[3:end]) or {}
+          except yaml.YAMLError:
+              continue
+          if not isinstance(fm, dict) or fm.get("needs_attention") is not True:
+              continue
+          flagged += 1
+          source = fm.get("needs_attention_source")
+          reason = str(fm.get("needs_attention_reason") or "").strip()
+          if not source:
+              if fm.get("error") or reconcile_reason.fullmatch(reason):
+                  by_script += 1
+                  continue
+              errors.append(
+                  f"{fname}: needs_attention=true without needs_attention_source"
+                  f" (reason: {reason[:120]})"
+              )
+              continue
+          if source not in allowed:
+              errors.append(f"{fname}: needs_attention_source {source!r} not in {allowed}")
+              continue
+          if source in ("feasibility", "rubric"):
+              dimension = fm.get("needs_attention_dimension")
+              if not dimension:
+                  errors.append(
+                      f"{fname}: needs_attention_source={source} without needs_attention_dimension"
+                  )
+              elif dimension not in criteria:
+                  errors.append(
+                      f"{fname}: needs_attention_dimension {dimension!r} is not a score field"
+                  )
+      if errors:
+          return (False, "; ".join(errors[:5]))
+      if not flagged:
+          return (True, f"{len(reviews)} reviews, none flagged")
+      return (
+          True,
+          f"{flagged} flagged reviews: source recorded ({by_script} raised by a script)",
+      )
   - name: classification_signal
     description: |
       Stage 2 of classification (design section 6, AISDLC-191/192): compare the
@@ -1088,7 +1173,10 @@ judges:
       Verify that every feasibility review was grounded in architecture
       context. Primary evidence is behavioral: the subagent transcript that
       wrote each feasibility file must show a successful Read/Grep/Glob of
-      .context/architecture-context. Prose matching ("architecture context
+      .context/architecture-context, or a Bash command that reads it (sed,
+      cat, grep, ls) and returns 200 characters or more: Opus 5.5 reads the
+      docs through Bash where Opus 4.6 used Read, and the judge measures
+      grounding, not the tool. Prose matching ("architecture context
       was not available") is only a fallback for runs without transcript
       capture — it both false-positives (an agent borrowing the phrase for
       an unrelated note, e.g. a missing comments file) and false-negatives
@@ -1105,6 +1193,21 @@ judges:
           r'architecture context was not available|no architecture context was available',
           re.IGNORECASE
       )
+      READERS = ("cat", "sed", "head", "tail", "grep", "egrep", "fgrep", "awk", "rg", "less", "more")
+      def _bash_reads_docs(cmd):
+          # Segments of one shell command; a cd into the docs directory makes the
+          # later segments relative to it.
+          in_docs = False
+          for seg in re.split(r"\|\||&&|;|\|", cmd):
+              words = seg.strip().lstrip("(").split()
+              if not words:
+                  continue
+              if words[0] == "cd":
+                  in_docs = bool(docs_dir.search(seg))
+                  continue
+              if words[0] in READERS and (in_docs or docs_dir.search(seg)):
+                  return True
+          return False
       not_relevant_pattern = None  # this type never declares architecture context irrelevant
       # Transcripts live at the run root in batch mode; per-case mode and
       # batch runs with traces.events route (copies of) them into
@@ -1148,9 +1251,21 @@ judges:
                           for base in mentioned:
                               if base in tool_input:
                                   wrote.add(base)
-                      if (b.get("name") in ("Read", "Grep", "Glob")
-                              and docs_dir.search(tool_input)):
+                      # Bash counts when a reading command (cat, sed, head, tail,
+                      # grep, awk, rg) names the docs directory, or runs after a cd
+                      # into it in the same command, and the result is 200+ chars:
+                      # Opus 5.5 reads the docs with sed/grep where Opus 4.6 used
+                      # Read (#356). Only the command field is inspected, so a
+                      # mention in the tool description, an existence check or a
+                      # listing (ls, find, test) earns nothing.
+                      name = b.get("name")
+                      if name in ("Read", "Grep", "Glob") and docs_dir.search(tool_input):
                           pending[b.get("id")] = True
+                      elif name == "Bash":
+                          raw_input = b.get("input")
+                          cmd = raw_input.get("command") if isinstance(raw_input, dict) else None
+                          if isinstance(cmd, str) and _bash_reads_docs(cmd):
+                              pending[b.get("id")] = True
                   elif (b.get("type") == "tool_result"
                           and b.get("tool_use_id") in pending):
                       pending.pop(b.get("tool_use_id"))
@@ -1338,6 +1453,17 @@ thresholds:
   # the judge message names the created task's title, so a title lost at create
   # time reads differently from a missed flag.
   needs_attention_expectation:
+    min_pass_rate: 1.0
+  # needs_attention_source_recorded: 1.0 by design, as the sibling consistency gates: the rules say the source
+  # is recorded whenever the flag is set, and one source-less flag is exactly
+  # the defect #367 reports. Exempt: a review with `error` set, and the
+  # cap-exhausted flag reconcile_reviews.py raises (its reason text). Measured
+  # before the revise agent recorded the source: 2026-12-15 opus-4-6/high 27/29
+  # and opus-5-5/medium 28/29, 2026-12-14 opus-4-6 27/29 and opus-5-5/medium
+  # 29/29; every miss was the revise agent's cycle-0 no-edits flag (case-021,
+  # case-025); case-023/024 were the reconcile's and exempt. First baseline
+  # with the revise-agent rule: pending.
+  needs_attention_source_recorded:
     min_pass_rate: 1.0
   # revision_coverage: with 29 cases of which 6 are tagged revision-expected (case-021 to
   # case-026), 4 of 6 revised leaves 2 failures -> 27/29 = 0.931 (pass); 3 of 6

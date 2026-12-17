@@ -159,3 +159,13 @@ threshold_notes:
     the reverse, and the run report counted reclassify 1 next to split 1.
     A reviewer that flags but keeps split or revise fails here, not in
     classification_signal.
+  needs_attention_source_recorded: |
+    1.0 by design, as the sibling consistency gates: the rules say the source
+    is recorded whenever the flag is set, and one source-less flag is exactly
+    the defect #367 reports. Exempt: a review with `error` set, and the
+    cap-exhausted flag reconcile_reviews.py raises (its reason text). Measured
+    before the revise agent recorded the source: 2026-12-15 opus-4-6/high 27/29
+    and opus-5-5/medium 28/29, 2026-12-14 opus-4-6 27/29 and opus-5-5/medium
+    29/29; every miss was the revise agent's cycle-0 no-edits flag (case-021,
+    case-025); case-023/024 were the reconcile's and exempt. First baseline
+    with the revise-agent rule: pending.

@@ -5,6 +5,7 @@ Three groups: the template language on a synthetic skeleton, the shipped skeleto
 regeneration applied, pinned readably so a later skeleton edit cannot silently undo them.
 """
 
+import ast
 import copy
 import json
 import os
@@ -18,6 +19,7 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import artifact_utils  # noqa: E402
 import generate_eval_config as gen  # noqa: E402
 import type_registry  # noqa: E402
 
@@ -251,6 +253,9 @@ class TestDerivedValues:
         assert d["write_prefix"] == "RHAIRFE-"
         assert d["score_fields_slash"] == "what/why/open_to_how/not_a_task/right_sized"
         assert d["score_fields_py"] == "['what', 'why', 'open_to_how', 'not_a_task', 'right_sized']"
+        assert d["needs_attention_sources_py"] == (
+            "['feasibility', 'rubric', 'classification', 'agent']"
+        )
         assert d["criteria_count"] == "5"
         assert d["quality_judge"] == "rfe_quality"
         assert d["pairwise_prompt_file"] == "types/rfe/eval/pairwise-judge.md"
@@ -290,6 +295,9 @@ class TestDerivedValues:
             "- expected_classification (nullable)"
         )
         assert d["review_extra_fields"] == "alignment (strong/partial/weak/not_assessed),"
+        assert d["needs_attention_sources_py"] == (
+            "['feasibility', 'alignment', 'rubric', 'classification', 'agent']"
+        )
         assert d["checks.extra_enum_fields"].split("\n") == [
             "alignment = fm.get('alignment')",
             "valid_alignments = ['strong', 'partial', 'weak', 'not_assessed']",
@@ -368,6 +376,22 @@ class TestDerivedValues:
         )
         with pytest.raises(gen.GenerateError, match="extra_rules\\[0\\]"):
             gen.derived_values(desc, gen.flatten(_fragment()))
+
+    def test_attention_sources_are_pinned_to_the_schema_enum(self):
+        """The per-type list the generator derives and the review schema's enum
+        (artifact_utils._NEEDS_ATTENTION_SOURCE_ENUM) are two sources of truth: every type's
+        list is a subset of the enum, and together the types cover all of it. A type without
+        an eval config (react-shopping-cart) has no fragment to derive the list from."""
+        enum = set(artifact_utils._NEEDS_ATTENTION_SOURCE_ENUM)
+        union = set()
+        for name in REG.names():
+            if not gen.has_eval(REG.get(name)):
+                continue
+            derived = gen.derived_values(REG.get(name), gen.flatten(_fragment(name)))
+            sources = set(ast.literal_eval(derived["needs_attention_sources_py"]))
+            assert sources <= enum, (name, sources - enum)
+            union |= sources
+        assert union == enum
 
     def test_missing_pairwise_prompt_is_an_error(self, tmp_path):
         root = tmp_path / "types"
@@ -606,6 +630,9 @@ class TestDispositions:
             assert "if len(phases_found) < 3:" in flow and "< 2" not in flow
             arch = self.judges[t]["architecture_context_used"]["check"]
             assert "elif transcripts:" in arch and "no writer transcript among" in arch
+            # #356: a Bash reading command on the docs counts like Read/Grep/Glob (Opus 5.5
+            # reads through Bash); only the command field is inspected
+            assert "def _bash_reads_docs(cmd):" in arch and 'elif name == "Bash":' in arch
             cov = self.judges[t]["revision_coverage"]["check"]
             assert "EMPTY_HISTORY_PREFIX = re.compile(" in cov
 

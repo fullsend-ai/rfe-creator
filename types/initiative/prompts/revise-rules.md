@@ -22,7 +22,7 @@
 
 When reframing, add suggestive language ("such as", "could leverage", "one approach would be") rather than removing the technology reference entirely.
 
-**Do not invent missing evidence.** If Problem Statement is flagged for missing data, do not fabricate evidence — set `needs_attention=true` in Step 5 so the author is notified.
+**Do not invent missing evidence.** If Problem Statement is flagged for missing data, do not fabricate evidence — set `needs_attention=true` in Step 5 with `needs_attention_source=rubric` and `needs_attention_dimension=why` so the author is notified.
 
 ## Content preservation classification
 

@@ -257,6 +257,20 @@ for _t, _dir, _reviews in (
         f"python3 scripts/frontmatter.py set artifacts/{_reviews}/{{}}-review.md auto_revised=true"
         " needs_attention=<>",
     )
+# #367: the revise rules' "set needs_attention=true in Step 5" sentences now also say to record
+# needs_attention_source=rubric and needs_attention_dimension=why in that command, so the legacy
+# wording is extended, not carried.
+_allow(
+    "rfe",
+    f"{LEGACY}/rfe/prompts/revise-agent.md",
+    "if why is flagged for missing named customers, do not fabricate evidence",
+    "why: strengthen with available evidence; if gaps remain",
+)
+_allow(
+    MEMBER,
+    f"{LEGACY}/initiative/prompts/revise-agent.md",
+    "if problem statement is flagged for missing data, do not fabricate evidence",
+)
 _allow(MEMBER, f"{LEGACY}/initiative/split.md", *_RESPLIT_INIT)
 # AISDLC-280: the fetch skeleton's MCP fallback requests Jira's parent for a type whose dimension
 # conditions read parent_key (PARENT_FIELD renders `,"parent"` for initiative), so the legacy

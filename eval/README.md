@@ -156,8 +156,9 @@ notes and still set the flag false, while the parallel dry run of the same slot 
 | `revision_coverage` | check | Revise path exercised: `revision-expected` cases were revised; every case fails when a multi-item run holding a tagged case revised nothing (single-item runs, and runs without a tagged case such as quick mode: tag alone decides) |
 | `classification_signal` | check | Stage 2 of classification (AISDLC-191): the final review's misfiled-item flag matches `expected_classification` (`none`: no review may carry one; a type: one must, naming that type); a `pass --type to override` notice in stdout fails the case (stage 1 never runs headless); a bare `reclassify` counts as a flag; the 0.92 threshold binds precision, the misfiled case's recall is pinned by `needs_attention_expectation` at 1.0, which accepts only the classification flag naming the expected type there, and its recommendation by `recommendation_consistency` (1.0) |
 | `needs_attention_expectation` | check | The final review's `needs_attention` matches `expected_needs_attention` (the flag at the end of the run); a classification-only flag does not count against an expected `false`; on a case whose `expected_classification` names a type, only the flag naming that type satisfies an expected `true`; the optional `expected_needs_attention_reason` (a regex, case-insensitive search) additionally requires the flag's `needs_attention_reason` to match it, so an unrelated flag does not satisfy the case, and a missing flag reports the created task's title; expected `true` on `case-027` (classification: the review is held as `reclassify`, never revised, so the flag is still there at the end of the run) and `case-029` (a concern the scores do not reflect, reason matching `title`) |
+| `needs_attention_source_recorded` | check | Every review with `needs_attention=true` carries a `needs_attention_source` from the type's allowed set (derived from the descriptor's dimensions plus `rubric`, `classification`, `agent`), and a `needs_attention_dimension` naming a score field when the source is `feasibility` or `rubric` (#367); the review and revise agents record the source and scripts leave it unset (a review with `error` set, the cap-exhausted flag of `reconcile_reviews.py`) is exempt |
 | `pipeline_flow` | check | All three phases (create, auto-fix, submit) detected in stdout, no fatal tracebacks, no Phase 1 deletions |
-| `architecture_context_used` | check | Every feasibility file's writer transcript read `.context/architecture-context`; the prose fallback applies only to runs without transcript capture |
+| `architecture_context_used` | check | Every feasibility file's writer transcript read `.context/architecture-context` (a Read, Grep or Glob, or a Bash read returning 200+ characters); the prose fallback applies only to runs without transcript capture |
 | `rfe_quality` | LLM | RFE quality (WHAT/WHY/HOW/task/scope) + calibration accuracy |
 | `revision_quality` | LLM | Revision improvement + content preservation |
 | `pairwise` | LLM | Blind A/B comparison (only with `--baseline`) |
@@ -306,6 +307,11 @@ so the skill runs in an OpenShell sandbox with the production prompt, image, pol
 pre-script and post-script instead of a local `claude -p`. The dataset, judges, thresholds
 and models are the base's, and the judges still run on the host.
 
+The sandbox image, and with it the Claude Code build the skill runs on, is the `image:` pin in
+`.fullsend/rfe-creator/rfe-creator.yaml`: since 2026-12-14 the 0.58.0 image with Claude Code
+2.1.306 (Opus 5.5 needs 2.1.280 or later). The 2026-10-29 baseline below ran the earlier pin,
+the 0.42.0 image with Claude Code 2.1.260.
+
 ### Prerequisites
 
 - agent-eval-harness ≥ 1.61.0 (the `fullsend` runner, `execution.symlinks`, and the fullsend run provenance in `run_result.json`).
@@ -389,6 +395,35 @@ upload, download, output sanitisation). Two readings that do not carry across ru
 1365 here) and therefore `cost_per_turn`; and the judge cost, reported unpriced on both arms
 (Anthropic SDK path, tokens only). The fullsend run completed in one iteration; the
 validation retry (Dispatch rule 3 of `.fullsend/rfe-creator/prompt.md`) was not needed.
+
+### Opus 5.5 against Opus 4.6, 2026-12-14 and 2026-12-15
+
+Full runs on the fullsend profile from the GitLab eval project in `central-sdlc-ai-eng`, the
+29-case dataset, the 0.58.0 sandbox image (Claude Code 2.1.306), judges on the config's model.
+Each pair ran the same day; the 2026-12-14 pair ran on the #346 branch before the title check
+(#360), the 2026-12-15 pair on the #364 branch (the scale-first review; pipelines 3201598899
+and 3201599036).
+
+| Metric | 5.5 / medium, 12-14 | 4.6 / high, 12-14 | 5.5 / medium, 12-15 | 4.6 / high, 12-15 |
+|---|---|---|---|---|
+| verdict | FAIL (`needs_attention_expectation`) | FAIL (`needs_attention_expectation`) | PASS | FAIL (`needs_attention_expectation`) |
+| `classification_signal` | 100 % | 93.1 % | 100 % | 100 % |
+| `needs_attention_expectation` | 96.6 % (case-029) | 96.6 % (case-027) | 100 % | 96.6 % (case-029) |
+| `rfe_quality` mean | 4.48 | 4.55 | 4.69 | 4.66 |
+| `revision_quality` mean | 4.93 | 4.93 | 4.93 | 4.90 |
+| skill cost | $69.95 | $87.59 | $57.18 | $77.22 |
+| agent wall time | 78 min | 105 min | 61 min | 105 min |
+
+Quality parity between the models at these efforts, with 5.5 at medium about 20 % cheaper
+and 20 to 25 % faster than 4.6 at high (the comparison on #346). The three
+`needs_attention_expectation` misses are three different things, each closed on its own:
+5.5 at medium not noticing case-029's foreign title (#359, the explicit title check in #360;
+3 of 3 on replay); 4.6 at high reading case-027's programme as a split (#363, the scale-first
+review in #364; 9 of 9 across three arms on replay, and no `reclassify` on the 28 cases that
+expect none in either 12-15 run); and, on 12-15, 4.6 at high retitling case-029 at the create
+step against the input's own instruction, so the review had nothing to flag (the verbatim
+rule in #364; 3 of 3 on replay). The replays ran one or two cases each through the eval
+project's `EVAL_CASES` selector, which exists since that day.
 
 ---
 
@@ -474,8 +509,9 @@ false`) such a flag blocks the revision that used to clear the feasibility conce
 | `revision_coverage` | check | Revise path exercised (23 cases, 7 tagged weak drafts; 0.92 allows one failing case): untagged-but-revised cases count; every case fails when a multi-item run holding a tagged case revised nothing (single-item runs, and runs without a tagged case such as quick mode: tag alone decides) |
 | `classification_signal` | check | Stage 2 of classification (AISDLC-191): the final review's misfiled-item flag matches `expected_classification` (`none`: no review may carry one; a type: one must, naming that type); a `pass --type to override` notice in stdout fails the case (stage 1 never runs headless); a bare `reclassify` counts as a flag; the 0.92 threshold binds precision, the misfiled case's recall is pinned by `needs_attention_expectation` at 1.0, which accepts only the classification flag naming the expected type there, and its recommendation by `recommendation_consistency` (1.0) |
 | `needs_attention_expectation` | check | The final review's `needs_attention` matches `expected_needs_attention` (the flag at the end of the run); a classification-only flag does not count against an expected `false`; on a case whose `expected_classification` names a type, only the flag naming that type satisfies an expected `true`; the optional `expected_needs_attention_reason` (a regex, case-insensitive search) additionally requires the flag's `needs_attention_reason` to match it, and a missing flag reports the created task's title; expected `true` on `case-022` (classification: the review is held as `reclassify`, never revised, so the flag is still there at the end of the run) |
+| `needs_attention_source_recorded` | check | Every review with `needs_attention=true` carries a `needs_attention_source` from the type's allowed set (derived from the descriptor's dimensions plus `rubric`, `classification`, `agent`), and a `needs_attention_dimension` naming a score field when the source is `feasibility` or `rubric` (#367); the review and revise agents record the source and scripts leave it unset (a review with `error` set, the cap-exhausted flag of `reconcile_reviews.py`) is exempt |
 | `pipeline_flow` | check | All three phases (create, auto-fix, submit) detected in stdout, no fatal tracebacks, no Phase 1 deletions |
-| `architecture_context_used` | check | Every feasibility file's writer transcript read `.context/architecture-context` (or the review declares the context not relevant); the prose fallback applies only to runs without transcript capture |
+| `architecture_context_used` | check | Every feasibility file's writer transcript read `.context/architecture-context` (a Read, Grep or Glob, or a Bash read returning 200+ characters; or the review declares the context not relevant); the prose fallback applies only to runs without transcript capture |
 | `initiative_quality` | LLM | Initiative quality (WHAT/WHY/Scope/HOW/Right-sized) + calibration accuracy |
 | `revision_quality` | LLM | Revision improvement + content preservation |
 | `pairwise` | LLM | Blind A/B comparison (only with `--baseline`) |
