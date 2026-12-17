@@ -1042,6 +1042,7 @@ class TestEvalWorkflow:
         assert '"variables[MODEL]=${EVAL_MODEL}"' in text
         assert '"variables[SUBAGENT_MODEL]=${EVAL_MODEL}"' in text
         assert '"variables[EFFORT]=${EVAL_EFFORT}"' in text
+        assert '"variables[EVAL_CASES]=${EVAL_CASES}"' in text
         # The effort allow-list is the eval configs' runner comment.
         assert '""|low|medium|high|xhigh|max' in text
 

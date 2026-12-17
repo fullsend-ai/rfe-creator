@@ -7,8 +7,9 @@
 #
 # Manually triggered by a maintainer from the Actions tab. Enter the PR
 # number to evaluate, the work item type (default rfe) and, optionally, the
-# Claude model under evaluation and the reasoning effort (blank: the eval
-# config's). Only users with write access can run this workflow.
+# Claude model under evaluation, the reasoning effort (blank: the eval
+# config's) and the cases to run (blank: all). Only users with write access
+# can run this workflow.
 #
 # The steps below can fail this job: an unreadable PR, an unknown work item
 # type, a malformed model or effort, or a GitLab trigger endpoint that rejects
@@ -61,7 +62,7 @@ on:
         type: string
         default: ""
       quick_mode:
-        description: "Quick mode: 2 cases only (~$5 vs ~$50)"
+        description: "Quick mode: the first 2 cases, or the named cases when cases is set, under the quick timeout and budget (~$5 vs ~$50)"
         type: boolean
         default: false
       # Free text, forwarded as is: rfe-creator-eval resolves each item against
@@ -70,7 +71,7 @@ on:
       # dataset, or its first two cases with quick mode; with quick mode set,
       # the named cases replace the first two and run under the quick caps.
       cases:
-        description: "Only these cases, comma or space separated (e.g. case-027,case-029): directory names under eval/dataset/cases or prefixes of exactly one; blank: all"
+        description: "Only these cases, comma or space separated (e.g. case-027,case-029): directory names under the type's dataset cases dir (eval/dataset/cases for rfe) or prefixes of exactly one; blank: all"
         required: false
         type: string
         default: ""
