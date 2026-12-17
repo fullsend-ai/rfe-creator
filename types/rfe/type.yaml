@@ -41,6 +41,7 @@ identity:
     key_prefixes: ["RHAIRFE-"]                          # submit.py:68 jira_prefix; generate_run_report.py:36 tracker_prefix; generate_review_pdf.py:23; check_conflicts.py:41
     split_link_type: "Work item split"                  # split_submit.py:210,:410,:497,:610,:685,:716; emulator seed tests/conftest.py:96
     state_map:
+      created: New                                      # submit.py _maybe_approve; split_submit.py EXIT_HUMAN_STATUS (#358)
       approved: Approved                                # submit.py:987 transition_issue(..., "Approved"); :981 already-Approved short-circuit
       close_superseded: { transition: Closed, resolution: Obsolete }   # split_submit.py:820 (target status name .lower()=="closed"), :837 resolution
   local_prefix: "RFE-"                                  # submit.py:67; generate_run_report.py:37; generate_review_pdf.py:24; next_rfe_id.py:27 holds the dash-less "RFE"

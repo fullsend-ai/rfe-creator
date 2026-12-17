@@ -238,6 +238,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "created": { "type": "string", "minLength": 1, "description": "The status an item has when the pipeline creates it (New for both shipped types), and the ONLY status the pipeline's own transitions start from (#358): submit.py --auto-approve leaves an existing item in any other status where a person put it (labels and comments still apply), and split_submit.py refuses to split a parent that is not in it (exit 6, recorded as split_refused: human-set status). Optional: a type that omits it keeps the older behaviour." },
             "approved": { "type": "string", "minLength": 1, "description": "Target status name for the approve policy (matched case-insensitively by jira_utils.transition_issue). Optional: a type that never approves omits it and is label-only — a passing item gets its labels, never a transition, and submit.py refuses --auto-approve for the type before any Jira call (the Initiative family, AISDLC-206)." },
             "close_superseded": { "$ref": "#/$defs/jira_transition", "description": "How a split parent is closed once its children exist. `transition` is the TARGET STATUS NAME matched case-insensitively; closure is skipped with a warning when the workflow has no such transition." },
             "close_duplicate": { "$ref": "#/$defs/jira_transition", "description": "RESERVED (PR #133)." },

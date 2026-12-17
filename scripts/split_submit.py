@@ -66,6 +66,9 @@ MAX_LEAF_CHILDREN = 6
 # 2 and 3 predate this and stay: leaf-cap refusal and Jira conflict.
 EXIT_PER_PARENT = 4  # this parent failed; others are unaffected — continue
 EXIT_SYSTEMIC = 5  # Jira itself is unusable (auth, outage) — abort the loop
+# The parent is in a status a person set (anything but state_map.created): the split is
+# refused before any write and submit.py records it as a held split (#358) — continue.
+EXIT_HUMAN_STATUS = 6
 # argparse would exit 2, which reads as the leaf cap. Also the code of the other
 # configuration refusals decided from argv and the environment alone, before any
 # artifact or Jira access: a type whose effective tracker binding is malformed, not
@@ -189,6 +192,8 @@ def _tracker_facts(types):
         desc.name: {
             "split_link_type": desc.get("identity.jira.split_link_type", None),
             "close_superseded": desc.get("identity.jira.state_map.close_superseded", None),
+            # The status the pipeline creates items in — the only one it splits from (#358).
+            "created": desc.get("identity.jira.state_map.created", None),
         }
         for desc in types
     }
@@ -1216,11 +1221,11 @@ def main():
                 token,
                 args.parent_key,
                 original_path,
-                extra_fields=list(BINDING_WITNESS_FIELDS),
+                extra_fields=["status", *BINDING_WITNESS_FIELDS],
             )
             if parent_fields is None:
                 issue = get_issue(
-                    server, user, token, args.parent_key, fields=list(BINDING_WITNESS_FIELDS)
+                    server, user, token, args.parent_key, fields=["status", *BINDING_WITNESS_FIELDS]
                 )
                 parent_fields = issue.get("fields") or {}
         except Exception as e:
@@ -1241,6 +1246,20 @@ def main():
         if refusal:
             print(f"Error: {refusal}", file=sys.stderr)
             sys.exit(EXIT_PER_PARENT)
+        # A parent in any status but the one items are created in was put there by a
+        # person: the pipeline neither splits it nor closes it (#358). Checked before the
+        # conflict: the status is the reason a human reads first, and the hold is the same.
+        created = _tracker_for(config)["created"]
+        status = parent_fields.get("status") if isinstance(parent_fields, dict) else None
+        status_name = status.get("name") if isinstance(status, dict) else None
+        if created and (status_name or "").lower() != created.lower():
+            print(
+                f"Error: {args.parent_key} is in status {status_name or 'unknown'!r} in Jira, "
+                f"not {created!r} (the status the pipeline creates items in): a person put it "
+                "there. Refusing to split — the parent is left as it is for a human.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_HUMAN_STATUS)
         if has_conflict:
             print(
                 f"Error: {args.parent_key} description was modified "

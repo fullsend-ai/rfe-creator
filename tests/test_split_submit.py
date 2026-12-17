@@ -1230,3 +1230,20 @@ class TestApproveChildWarnings:
         )
         split_submit._approve_child("srv", "u", "t", "RHAIRFE-7", self.PASSING, self.CONFIG, False)
         assert "already Approved, skipping transition" in capsys.readouterr().out
+
+
+class TestCreationStatus:
+    """#358: the status the pipeline creates items in is the only one it splits from; the
+    shipped types declare it and the fact rides with the other tracker facts, keyed by type."""
+
+    def test_shipped_types_declare_it(self):
+        for name in TYPES:
+            assert split_submit._TRACKER[name]["created"] == "New", name
+
+    def test_the_exit_code_is_its_own(self):
+        assert split_submit.EXIT_HUMAN_STATUS == 6
+        assert split_submit.EXIT_HUMAN_STATUS not in (
+            split_submit.EXIT_PER_PARENT,
+            split_submit.EXIT_SYSTEMIC,
+            split_submit.EXIT_USAGE,
+        )

@@ -1159,6 +1159,10 @@ def main():
     # the target status of --auto-approve and the already-there short-circuit. Optional in
     # the schema (a type that never approves omits it), so it is only required by the flag.
     approved_status = desc.get("identity.jira.state_map.approved", None)
+    # The status an item has when the pipeline creates it, and the only one its own
+    # transitions start from (#358): an existing item in any other status was put there by
+    # a person, and --auto-approve leaves it where it is (labels and comments still apply).
+    created_status = desc.get("identity.jira.state_map.created", None)
 
     if args.generate_report and not args.report_timestamp:
         parser.error("--report-timestamp is required when --generate-report is set")
@@ -1364,7 +1368,7 @@ def main():
         script_dir = os.path.dirname(os.path.abspath(__file__))
         # Test seam: the loop policy (systemic abort, circuit breaker) cannot
         # be exercised end-to-end with the real script, which classifies
-        # everything it can reach into 0/2/3/4/5. Honored only under pytest —
+        # everything it can reach into 0/2/3/4/5/6. Honored only under pytest —
         # in production a stray env var must not silently swap the script.
         split_script = os.path.join(script_dir, "split_submit.py")
         if os.environ.get("RFE_SPLIT_SUBMIT_SCRIPT") and os.environ.get("PYTEST_CURRENT_TEST"):
@@ -1444,7 +1448,7 @@ def main():
             result = subprocess.run(
                 cmd, env={**os.environ, type_registry.RESOLVED_BY_PARENT_ENV: "1"}
             )
-            if result.returncode in (0, 2, 3, 4, 5):
+            if result.returncode in (0, 2, 3, 4, 5, 6):
                 # Any CLASSIFIED outcome resets the streak: the breaker's
                 # discriminator is "the classifier missed twice in a row",
                 # and a refusal or per-parent failure in between proves the
@@ -1484,6 +1488,27 @@ def main():
                     "fetch. Split submission skipped to avoid "
                     "overwriting human edits.",
                     "split_refused: jira conflict",
+                    args,
+                    cfg,
+                    split_parent_data[parent_key],
+                )
+                continue
+            elif result.returncode == 6:
+                # The parent sits in a status a person set (anything but the creation
+                # status): neither split nor closed (#358). Recorded like the other
+                # refusals: nothing was created, and a re-attempt is safe once a human
+                # moves the item back or decides the split by hand.
+                print(f"  {parent_key}: Split refused — status set outside the pipeline")
+                _record_split_failure(
+                    server,
+                    user,
+                    token,
+                    parent_key,
+                    f"The parent {type_label} is in a status a person set, not the one the "
+                    "pipeline creates items in, so it was neither split nor closed. The "
+                    "review recommends a split: decide it by hand, or move the item back "
+                    "to the creation status for the next run to split it.",
+                    "split_refused: human-set status",
                     args,
                     cfg,
                     split_parent_data[parent_key],
@@ -2277,6 +2302,19 @@ def main():
             return
         if entry.get("jira_status") == approved_status:
             print(f"  {item_id}: Already {approved_status}, skipping transition")
+            return
+        status = entry.get("jira_status")
+        if (
+            entry.get("is_existing")
+            and created_status
+            and (status or "").lower() != created_status.lower()
+        ):
+            # A person put the item there (the pipeline only ever moves it from the
+            # creation status): the review's labels stand, the transition does not (#358).
+            print(
+                f"  {item_id}: Left in {status or 'an unverified status'} (set outside the "
+                f"pipeline); not transitioned to {approved_status}"
+            )
             return
         if args.dry_run:
             print(f"  {item_id}: Would transition to {approved_status}")

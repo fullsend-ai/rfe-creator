@@ -117,7 +117,7 @@ asserts that every differing or one-sided leaf falls under one of these keys:
 | Eval | `eval.{config,dataset,mlflow_experiment,timeout,thresholds,annotations_extra}` (the quality judge is named `<type>_quality`) and the typed prose in `types/<t>/eval/{fragment.yaml,pairwise-judge.md}`; the config at `eval.config` is generated from them ("Generated eval configs" below) |
 
 Identical in both files — shared machinery, **not** extension points: `schema_version`, `kind`,
-`identity.tracker`, `identity.jira.{split_link_type,state_map.close_superseded}`,
+`identity.tracker`, `identity.jira.{split_link_type,state_map.created,state_map.close_superseded}`,
 `companions.removed_context`, `schema.task.priority`, `pipeline.{stages,resplit,rubric.repo}`,
 `pipeline.context_sources[]` (name/bootstrap/required), and eight of the ten eval judge thresholds.
 
@@ -129,6 +129,14 @@ and alignment labels), never transitioned; an `[Initiative Creator]` comment rep
 or a needs-attention hold, not the pass itself; the next station keys off the labels.
 `submit.py --auto-approve` for such a type is the parser error naming the type
 and the field, before any scan or Jira call, and `split_submit.py` transitions no child.
+
+**`state_map.created` and human-set statuses.** `created` names the status an item has when the
+pipeline creates it (`New` for both shipped types) and is the only status the pipeline's own
+transitions start from (#358): `submit.py --auto-approve` leaves an existing item in any other
+status where a person put it (the review's labels and comments still apply, the transition does
+not), and `split_submit.py` refuses to split a parent that is not in it (exit 6, which `submit.py`
+records as `split_refused: human-set status` with the needs-attention label and comment; nothing
+is created or closed). A type that omits it keeps the older behaviour.
 
 ## Owning org (`org`)
 
