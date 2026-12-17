@@ -2991,7 +2991,12 @@ class TestReviewedBodyDigestHold:
         assert artifact_utils.validate(dict(base), "rfe-review") == []
         ok = {**base, "reviewed_body_sha256": self._digest(self.EDIT)}
         assert artifact_utils.validate(ok, "rfe-review") == []
-        for bad in ("not-a-digest", self._digest(self.EDIT).upper(), "0" * 63):
+        for bad in (
+            "not-a-digest",
+            self._digest(self.EDIT).upper(),
+            "0" * 63,
+            self._digest(self.EDIT) + "\n",  # `$` would accept a trailing newline; `\Z` does not
+        ):
             errors = artifact_utils.validate({**base, "reviewed_body_sha256": bad}, "rfe-review")
             assert errors, bad
         defaults = artifact_utils.apply_defaults(dict(base), "rfe-review")

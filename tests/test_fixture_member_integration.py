@@ -311,9 +311,11 @@ class TestUpdate:
         assert _hooli_keys(jira) == ["HOOLI-1234"]
 
     def test_hold_interrupted_holds_an_interrupted_revision(self, art_dir, jira):
-        """The switch the Initiative jobs pass instead of --auto-approve: a body that changed
-        while the review never recorded auto_revised is held under the member's directories and
-        the family's labels, not published."""
+        """The switch the Initiative jobs pass instead of --auto-approve: a changed body that is
+        not the text the review scored is held under the member's directories and the family's
+        labels, not published. This review carries no reviewed_body_sha256, so the auto_revised
+        rule decides: the review never recorded auto_revised (pipeline correctness reference
+        §5.12)."""
         _write_existing(
             art_dir, jira, "HOOLI-1234", "Original content.", "Rewritten.", auto_revised="false"
         )

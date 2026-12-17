@@ -901,7 +901,8 @@ class TestReassessLoop:
     def test_last_cycle_skips_revise(self, tmp_dir, monkeypatch):
         """On cycle 2 (max), REASSESS_RESTORE writes empty revise IDs — but still runs the
         revision filter for its regression rule (AISDLC-45: the second revision now happens,
-        so a re-review that scored below before_score must become autorevise_reject)."""
+        so a re-review that scored below before_score must become autorevise_reject) and for
+        the reviewed_body_sha256 stamp on the cycle-2 re-reviews submit reads (#366)."""
         write_ids("tmp/pipeline-reassess-ids.txt", ["RHAIRFE-1", "RHAIRFE-2"])
         calls = []
         monkeypatch.setattr(ps, "_run_script", lambda cmd: calls.append(cmd) or "RHAIRFE-1")
@@ -6053,6 +6054,35 @@ class TestReviseBaseline:
         assert not os.path.exists(REVISE_BASELINE_FILE)
         assert ps.advance(make_state(phase="SPLIT_REVIEW"))[0] == "SPLIT_REVISE"
         assert list(self._baseline()) == ["RFE-002"]
+
+    def test_real_filter_stamps_before_the_baseline_records(self, stall_dir, monkeypatch):
+        """#366: REVIEW → REVISE with the real filter (every other seam test mocks
+        _run_script, so the stamp is invisible there). The filter stamps reviewed_body_sha256
+        from the staged copy the assess agent scored, and the revise baseline records the
+        review mtime after that write: the stamp never moves the revise slot."""
+        from artifact_utils import read_frontmatter
+        from jira_utils import body_sha256
+        from prep_assess import SINGLE_DIR
+
+        write_ids("tmp/pipeline-active-ids.txt", ["RHAIRFE-1"])
+        review = _scored_review(
+            "RHAIRFE-1",
+            1_700_000_000.0,
+            feasibility="feasible",
+            auto_revised=False,
+            needs_attention=False,
+            scores=RFE_SCORES,
+        )
+        scored = "---\nrfe_id: RHAIRFE-1\n---\n## Problem\n\nThe scored text.\n"
+        os.makedirs(SINGLE_DIR, exist_ok=True)
+        with open(os.path.join(SINGLE_DIR, "RHAIRFE-1.md"), "w", encoding="utf-8") as f:
+            f.write(scored)
+        monkeypatch.setattr(ps, "_save_originals", lambda ids, ptype: None)
+        assert ps.advance(make_state(phase="REVIEW"))[0] == "REVISE"
+        fm, _ = read_frontmatter(review)
+        assert fm["reviewed_body_sha256"] == body_sha256(scored)
+        assert read_ids("tmp/pipeline-revise-ids.txt") == ["RHAIRFE-1"]
+        assert self._baseline() == {"RHAIRFE-1": {"review_mtime_ns": os.stat(review).st_mtime_ns}}
 
     def test_second_revision_is_launched(self, tmp_dir, monkeypatch, capsys):
         """The AISDLC-45 reproduction: REASSESS_RESTORE re-raised auto_revised, the item still

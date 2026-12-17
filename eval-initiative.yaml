@@ -191,7 +191,8 @@ outputs:
           needs_attention_source (feasibility/alignment/rubric/classification/agent, optional),
           needs_attention_dimension (a score field, optional),
           scores.what/why/scope/open_to_how/right_sized (each 0-2),
-          before_score, before_scores (pre-revision scores).
+          before_score, before_scores (pre-revision scores),
+          reviewed_body_sha256 (digest of the scored text, optional).
         {ID}-feasibility.md: Technical feasibility assessment with
           architecture context analysis, blockers, scope assessment.
         {ID}-alignment.md: Strategic alignment assessment against

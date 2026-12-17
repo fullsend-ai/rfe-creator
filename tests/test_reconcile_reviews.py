@@ -263,6 +263,27 @@ def test_carries_only_the_agent_written_pass_marker(
     assert "auto_revised_cycle" not in _fm(item_id)
 
 
+@pytest.mark.parametrize("type_name,item_id,id_field,reviews_dir", [RFE, INIT])
+def test_neither_plants_nor_removes_a_reviewed_body_digest(
+    workdir, type_name, item_id, id_field, reviews_dir
+):
+    """#366: the reconcile re-applies saved state onto a late rewrite but never touches the
+    digest: a digest-less late rewrite stays digest-less (it falls back to the auto_revised
+    rule at submit), and a stamped review keeps its stamp."""
+    scores = RFE_ZERO_WHY if type_name == "rfe" else INIT_ZERO_SCOPE
+    state = {"before_score": 6, "auto_revised": True, "reviewed_body_sha256": "a" * 64}
+    with open(prs.state_path(item_id), "w") as f:
+        json.dump(state, f)
+    _write(prs.review_path(item_id), _review(id_field, item_id, scores, auto_revised=False))
+    rr.reconcile([item_id], type_name, cycles=1, keep_state=True)
+    assert _fm(item_id)["auto_revised"] is True
+    assert "reviewed_body_sha256" not in _fm(item_id)
+    stamped = _review(id_field, item_id, scores, auto_revised=False, reviewed_body_sha256="b" * 64)
+    _write(prs.review_path(item_id), stamped)
+    rr.reconcile([item_id], type_name, cycles=1)
+    assert _fm(item_id)["reviewed_body_sha256"] == "b" * 64
+
+
 def test_all_reconciles_every_id_with_a_state_file_under_an_artifacts_root(tmp_path, capsys):
     root = tmp_path / "elsewhere"
     reviews = root / "rfe-reviews"

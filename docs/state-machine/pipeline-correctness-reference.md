@@ -51,7 +51,7 @@ rather than requiring a specific status.
 | `needs_attention_source` | absent / `feasibility` / `alignment` / `rubric` / `classification` / `agent` | Where the flag came from (AISDLC-442). Written by the review agent, and by the revise agent when it raises the flag (`revise-agent.md` Step 5), with `needs_attention=true`; scripts that raise the flag themselves leave it absent. No schema default: a review without it gains no key. Read by the REASSESS_FIXUP clear (N8); an absent source is never cleared. `classification` (AISDLC-191: the item reads as another registered type) is never cleared automatically | `artifact_utils.py` `_review_schema` |
 | `needs_attention_dimension` | absent / one of the type's score fields | The score dimension a `feasibility` or `rubric` flag concerns (prescriptive HOW: `open_to_how`). No schema default | `artifact_utils.py` `_review_schema` |
 | `auto_revised_cycle` | absent / int ≥ 0 | The revise pass whose agent completed (AISDLC-275): `0` for REVISE / SPLIT_REVISE, the reassess cycle for REASSESS_REVISE (the `REVISE_CYCLE` launch var). Written only by the revise agent, in the same `frontmatter.py set` as `auto_revised=true`; carried through re-reviews by `preserve_review_state.py` (raised only, to the value saved from the agent's write). `check_revised.py` never touches it. No schema default. Read by the submit hold (§5.12) | `artifact_utils.py` `_review_schema` |
-| `reviewed_body_sha256` | absent / 64 lower-case hex digits | The digest (`jira_utils.body_sha256`: SHA-256 of `strip_metadata(text).strip()`, the normalisation `body_changed` uses) of the exact body the review scored (#366). Decides the submit hold on its own when present: equal to the task body's digest, the body is published; unequal, it is held (§5.12). No schema default. No writer yet: until one stamps it, every review keeps the `auto_revised` rule | `artifact_utils.py` `_review_schema` |
+| `reviewed_body_sha256` | absent / 64 lower-case hex digits | The digest (`jira_utils.body_sha256`: SHA-256 of `strip_metadata(text).strip()`, the normalisation `body_changed` uses) of the exact body the review scored (#366). Decides the submit hold on its own when present: equal to the task body's digest, the body is published; unequal, it is held (§5.12). No schema default. Written by `filter_for_revision.py` at both orchestrators' filter seams, from the staged copy the assess agent scored (`tmp/rfe-assess/single/<ID>.md`), onto a review that validated and carries no `error`; a review without it keeps the `auto_revised` rule | `artifact_utils.py` `_review_schema` |
 | `error` | `null` / string | Machine-readable failure category | `artifact_utils.py:116` |
 | `feasibility` | `feasible` / `infeasible` / `indeterminate` | Architecture feasibility assessment | `artifact_utils.py:89` |
 | `scores` | dict: `{what, why, open_to_how, not_a_task, right_sized}` (each 0-2) | Per-criterion rubric scores; drives recommendation logic | `artifact_utils.py:101-111` |
@@ -111,7 +111,7 @@ exclusion, and split parent detection. The `rfe_id` pattern constraint causes
 | `BOOTSTRAP` | Bootstrap assess-rfe plugin + fetch architecture context | Step 1.5 |
 | `ASSESS` | Launch assess + feasibility agents in parallel | Step 2 |
 | `REVIEW` | Launch review agents (first pass: FIRST_PASS=true) | Step 3 |
-| `FILTER_REVISE` | Run `filter_for_revision.py` to determine revision needs (see 1.17) | Step 3.5 |
+| `FILTER_REVISE` | Run `filter_for_revision.py` to determine revision needs and stamp `reviewed_body_sha256` (see 1.17) | Step 3.5 |
 | `REVISE` | Launch revise agents for failing IDs | Step 3.5 |
 | `CHECK_REVISED` | Run `check_revised.py` to fix `auto_revised` flag | Step 3.5 |
 | `COLLECT_REASSESS` | Run `collect_recommendations.py --reassess` (see 1.16) | Step 4 |
@@ -241,7 +241,7 @@ The three `rfe-creator-feasibility-*` labels are mutually exclusive: at most one
 | `ASSESS_EXPORT_RUBRIC` | Export rubric to `artifacts/rfe-rubric.md`. Failure silently swallowed (`2>/dev/null \|\| true`); pipeline proceeds without rubric export. | `bootstrap.sh` |
 | `ASSESS_BOOTSTRAP_DONE` | Bootstrap complete | `bootstrap.sh` |
 | `ASSESS_BOOTSTRAP_FAILED` | Exit 3: the working directory carries a `scripts/` or `types/` that is not the plugin's (layout refusal), or the link could not be made. Exit 2: no pin readable, or a usage error (`--type` without a value, an unknown argument or type). Exit 1: `.context` is a symlink and the pin is not already vendored (the message names the checkout to re-bootstrap; every eval case workspace links `.context`); the temporary directory or repository could not be prepared; the fetched repository could not be checked out at the pin, HEAD could not be read, or HEAD does not start with a commit pin; the archive, staging or swap into `.context/assess-rfe` failed; offline, the marker names a full-SHA commit other than the full-SHA pin; or the required rubric / scorer agent is missing after the vendoring | `bootstrap.sh` |
-| `ASSESS_PREP` | Clean stale files + copy task file to `/tmp/rfe-assess/single/` | `prep_assess.py` |
+| `ASSESS_PREP` | Clean stale files + copy task file to `tmp/rfe-assess/single/` | `prep_assess.py` |
 | `ASSESS_AGENT_EXEC` | Agent reads rubric + data, writes result | `rfe-review/SKILL.md` Step 2 |
 | `ASSESS_POLL` | Adaptive polling (60/30/15s intervals) | `check_review_progress.py` |
 | `ASSESS_VERIFY` | Verify result files exist | `rfe-review/SKILL.md` Step 2 |
@@ -274,25 +274,30 @@ corrupt one).
 
 **COLLECT reconcile (AISDLC-33).** Before `collect_recommendations.py` runs at COLLECT, `pipeline_state.py` runs `scripts/reconcile_reviews.py --type <t> --cycles <reassess_cycle> <active ids>`: it re-applies every `{ID}-review-state.json` that `REASSESS_RESTORE` kept (`restore --keep-state`), undoing a review-agent write that landed after the restore, and sets `needs_attention` (with a reason naming the criteria scored 0) on every review still at `revise`/`pass: false`, since nothing revises it again in this batch. `SPLIT_CORRECTION_CHECK` does the same for split children (`--cycles 1`, before `check_right_sized.py`); all of them run with `--keep-state`: the transition into `REPORT` (from `BATCH_DONE`, or from `ERROR_COLLECT` when nothing is retryable) runs the reconcile once more over every id of the run, and `submit.py` runs `reconcile_reviews.py --all --artifacts-dir <dir>` at start-up, re-applying and removing the state files — a review agent can keep writing for minutes after its wave, past COLLECT (case-019 on 2026-09-18), and submit is the last reader, in CI after the agent process is torn down. An id the REPORT-transition reconcile could not repair gets the registry error stub (`error: reconcile_failed`) rather than a merged error field, since the run report treats a review with a generic `error` as readable and would copy its stale scores. `BATCH_START` removes any leftover state file for the batch's ids so nothing from an interrupted earlier run is re-applied. The script prints one `RESTORED=`, one `FLAGGED=` and one `RECONCILE_ERRORS=` line and never exits non-zero for a per-item problem; the ids on the last line are marked `error: reconcile_failed` (retryable) so they route to ERRORS rather than being submitted on a review the reconcile could not repair. The phase-entry freshness rule (`docs/wave-stall-guard.md`, "Wave freshness") is the other half of the same fix.
 
-**Revise slot completion (AISDLC-45).** Whenever `advance()` writes `tmp/pipeline-revise-ids.txt` (REVIEW → REVISE, REASSESS_RESTORE → REASSESS_REVISE, SPLIT_REVIEW → SPLIT_REVISE) it also writes `tmp/pipeline-revise-baseline.json`: per id, the review file's last write time. `check_review_progress.check_id` keeps the `revise` slot *pending* until the review has been written since (the revise agent's frontmatter step, its last action) and only then applies the `auto_revised` / `split` rule. Before this, `REASSESS_RESTORE`'s re-raised `auto_revised` (#173) made `next-action`'s pre-filter read every still-failing item as already revised, so the second revision the loop is designed around was never launched. The signal is the review write, not a task digest (a task edit alone would release the slot mid-revision while the flag is already true) and a write time, not a byte digest (an agent that can change nothing re-sets the frontmatter, possibly to identical bytes, and must not run into the stall guard). With the second revision running again, the last cycle's `REASSESS_RESTORE` still runs `filter_for_revision.py` for its regression rule (F1/R6: a re-review scoring below `before_score` becomes `autorevise_reject`) and then discards the revise list.
+**Revise slot completion (AISDLC-45).** Whenever `advance()` writes `tmp/pipeline-revise-ids.txt` (REVIEW → REVISE, REASSESS_RESTORE → REASSESS_REVISE, SPLIT_REVIEW → SPLIT_REVISE) it also writes `tmp/pipeline-revise-baseline.json`: per id, the review file's last write time. `check_review_progress.check_id` keeps the `revise` slot *pending* until the review has been written since (the revise agent's frontmatter step, its last action) and only then applies the `auto_revised` / `split` rule. Before this, `REASSESS_RESTORE`'s re-raised `auto_revised` (#173) made `next-action`'s pre-filter read every still-failing item as already revised, so the second revision the loop is designed around was never launched. The signal is the review write, not a task digest (a task edit alone would release the slot mid-revision while the flag is already true) and a write time, not a byte digest (an agent that can change nothing re-sets the frontmatter, possibly to identical bytes, and must not run into the stall guard). With the second revision running again, the last cycle's `REASSESS_RESTORE` still runs `filter_for_revision.py` for its regression rule (F1/R6: a re-review scoring below `before_score` becomes `autorevise_reject`) and then discards the revise list. That last cycle's filter run is also what stamps `reviewed_body_sha256` onto the cycle-2 re-reviews submit reads (§5.12).
 
 **Last-reader content guard ([AISDLC-50](https://redhat.atlassian.net/browse/AISDLC-50)).** The revise prompts make the `auto_revised=true` frontmatter set the agent's *last* action, immediately after Content Preservation and the Revision History write: on a first revision the wave barrier releases on that write (in a reassess cycle `auto_revised` is already `true` from `REASSESS_RESTORE`, so the barrier may release on the Revision History write instead — hence "immediately after, nothing in between"), FIXUP's `check_revised.py` runs right after the release, and a write that follows can undo FIXUP's verdict — the 2026-09-21 stage dry run showed exactly that on RHAIRFE-3444 (wave released 09:36:43, FIXUP lowered the flag on an unchanged task 09:36:46, the agent's final write restored it 09:37:06, and the dry-run submit would have applied the auto-revised label). The flag stays the completion marker (a no-change agent still sets `true`; setting `false` would leave the revise slot pending under the legacy rule, §5.7), so the value is re-derived from the content at both last readers: `_final_reconcile` runs `check_revised.py --type <t> --batch --lower-only <all ids>` after the reconcile (summary line `REPORT flag guard: lowered=N` when it changed anything), and `submit.py` runs the same with `--artifacts-dir` right after its state reconcile. Lower-only in both places: a set flag on a task whose body equals its original is wrong whatever wrote it; raising stays FIXUP's job over the revise ids, since a removed-context companion makes task != original without a revision. Both invocations are best-effort: a guard that cannot run leaves the flags as written and is logged with its exit status only (the child's stderr can quote a frontmatter source line, which may carry issue content); neither REPORT nor the submit is blocked by it. Within a run the guard isolates ids (both `check_revised.py` modes): a review it cannot read or update is skipped — `check_revised: skipped <id> (<ExceptionClass>)` on stderr, class name only — and named on the `SKIPPED=<ids>` line, the rest of the batch proceeds and the exit status stays 0, so one unparsable review cannot leave every id sorted after it with a stale flag; `_final_reconcile` adds `skipped=N` to the `REPORT flag guard` line and `submit.py` prints one warning with the ids. The equality test is `strip_frontmatter` + whitespace strip — narrower than submit's `jira_utils.strip_metadata` (HTML comments, `### Revision Notes` blocks, the `# KEY: Title` heading) — so a task that differs from its original only by those keeps its flag: conservative, the guard never lowers when unsure. Both `check_revised.py` batch modes also delete an unchanged task's leftover removed-context companion (`<tasks_dir>/<id>-removed-context.yaml`, or the legacy `.md`; `STALE_COMPANIONS=<ids>`, `_final_reconcile` adds `stale_companions=N` to the guard line, `submit.py` prints the ids): the 2026-09-22 initiative eval's INIT-012 had its revise agent write the companion with `check_content_preservation.py --write-yaml`, revert the edit ("no changes made") and set the flag; FIXUP lowered the flag (the body was byte-identical to the original) but the companion made the `revision_flag_consistency` judge count a revision and the dry-run submit printed "Would post removed-context comment" — in production a misleading Jira comment for content that was never removed. A task whose body equals its original has had nothing removed, so the companion documents nothing.
 
 ### 1.17 Revision Filter: `filter_for_revision.py` Skip Conditions
 
-Applied in order; first match wins. Side effects occur during filtering.
+Applied in order; first match wins. Side effects occur during filtering. Both orchestrators
+run the filter after every review wave that has a filter seam (the dispatcher's REVIEW →
+REVISE, both REASSESS_RESTORE branches, the cap branch included, and SPLIT_REVIEW →
+SPLIT_REVISE; the review skill's Step 3.5 and 4e; SPLIT_RE_REVIEW has none), always before
+`_write_revise_baseline` records the review mtime the revise slot is gated on.
 
 | # | Condition | Action | Side Effect |
 |---|---|---|---|
-| F0 | Review file unreadable or invalid (exception during `read_frontmatter_validated`) | Skip with stderr warning; ID silently dropped from revision set | None |
-| F1 | `before_score is not None` AND `score < before_score` (regression) | Skip, set `recommendation=autorevise_reject` | None |
+| F0 | Review file unreadable or invalid (exception during `read_frontmatter_validated`) | Skip with stderr warning; ID silently dropped from revision set | None: nothing is written to a review that did not validate |
+| S | Every review past F0 whose `error` is falsy (passing, reclassify / reject / split verdicts and regressed ones alike) | No filtering effect: the ID goes on to the rows below | Stamps `reviewed_body_sha256` = `jira_utils.body_sha256` of the staged copy the assess agent scored (`prep_assess.SINGLE_DIR`/`<ID>.md`, never the task file), overwriting an existing value (#366, §5.12). One `update_frontmatter` call per ID, carrying F1's verdict too when F1 applies. Fails open: a missing or unreadable copy, or a failed write (F1's verdict included), is one stderr line; the ID keeps its place in the output and the exit code stays 0 |
+| F1 | `before_score is not None` AND `score < before_score` (regression) | Skip | `recommendation=autorevise_reject`, in the same write as S |
 | F2 | `pass=true` | Skip | None |
 | F3 | `feasibility=infeasible` | Skip | None |
 | F4 | `recommendation` in `(reject, autorevise_reject, split, reclassify)` | Skip | None |
 | -- | None of the above | Include for revision | None |
 
-`reclassify` is also tested before F1: a reclassify review whose score regressed keeps its
-verdict instead of becoming `autorevise_reject` (which `submit.py` would treat as a reject:
+`reclassify` is also tested before F1 (and excluded from the verdict S writes): a reclassify
+review whose score regressed keeps its verdict instead of becoming `autorevise_reject` (which `submit.py` would treat as a reject:
 no needs-attention label, no comment), and it is never emitted for revision (§5.13).
 
 ### 1.18 Submission Planning: `submit.py` Action Decision Tree
@@ -397,7 +402,7 @@ These scripts exist but are not part of the normal pipeline flow:
 | R3 | (none) | split | Review agent first pass | right_sized=0 (or 1 w/independent segments), other criteria pass, NOT delivery-coupled | review-agent writes frontmatter | review-agent.md Step 4 |
 | R4 | (none) | reject | Review agent first pass | Fundamentally unfixable | review-agent writes frontmatter | review-agent.md Step 4 |
 | R5 | revise | submit | Reassess after revision | Revised content now passes (score >= 7, no zeros) | New review-agent run writes frontmatter | rfe-review SKILL.md Step 4c |
-| R6 | revise | autorevise_reject | filter_for_revision.py detects regression | `before_score is not None` AND `score < before_score` | update_frontmatter() sets recommendation only (no needs_attention) | filter_for_revision.py:49-55 |
+| R6 | revise | autorevise_reject | filter_for_revision.py detects regression | `before_score is not None` AND `score < before_score` (and not `reclassify`) | update_frontmatter() sets recommendation only (no needs_attention), in the same write as the `reviewed_body_sha256` stamp (1.17 S); a failed write is a stderr line, not an exit | filter_for_revision.py |
 | R7 | revise | revise | Reassess, still failing | reassess_cycle < 2; score improved but still < 7 or has zeros | New review-agent run writes frontmatter | rfe-review SKILL.md Step 4c |
 | R8 | split | revise | Split orchestrator reads `action: no-split` from split-status.yaml | right_sized=1, delivery-coupled | frontmatter.py set recommendation=revise (orchestrator, not agent) | rfe-split/SKILL.md Step 2 |
 | R8a | split | revise | Split orchestrator: `action=split` but zero children found | `collect_children.py` returns empty for parent | frontmatter.py set recommendation=revise | rfe-split/SKILL.md Step 2 |
@@ -504,7 +509,7 @@ PROCESSED→ABSENT transition — once an issue enters the snapshot, it stays.
 | H10 | — | — | removed (PR-5a) | The split skill's headless return to auto-fix read `tmp/autofix-config.yaml`; a headless split now announces completion and stops, as the initiative twin always did |
 | H11 | Review (assess) | Review (review-agent) | Assess result file | `{ASSESS_PATH}` parameter substitution |
 | H12 | Review (feasibility) | Review (review-agent) | Feasibility file | `{FEASIBILITY_PATH}` parameter substitution |
-| H13 | Review (review-agent) | Review (filter) | Review frontmatter | `filter_for_revision.py` reads frontmatter |
+| H13 | Review (review-agent) | Review (filter) | Review frontmatter + `tmp/rfe-assess/single/{ID}.md` | `filter_for_revision.py` reads frontmatter and stamps `reviewed_body_sha256` from the staged copy (1.17 S) |
 | H14 | Review (revise-agent) | Review (reassess) | Modified task + `auto_revised` | `collect_recommendations.py --reassess` |
 | H15 | Review (revise-agent) | Submit | `-removed-context.yaml` | `_render_jira_comment()` posts genuine/unclassified blocks only (see 1.19) |
 | H16 | Snapshot fetch | Resume check | ID files + changed files | `--ids-file`, `--changed-file` args |
@@ -516,7 +521,7 @@ PROCESSED→ABSENT transition — once an issue enters the snapshot, it stays.
 
 | Cycle | Max | Counter | Persisted In | Check Point | Code Location |
 |---|---|---|---|---|---|
-| Reassess (review) | 2 | `reassess_cycle` | `tmp/review-config.yaml` | Before each cycle; >= 2 → stop | rfe-review SKILL.md Step 4 |
+| Reassess (review) | 2 | `reassess_cycle` | `tmp/review-config.yaml` | Before each cycle; >= 2 → stop. Revise agents run only in the first cycle (counter read as 0); the second (last) cycle runs the 4e filter (regression rule, `reviewed_body_sha256` stamp) but launches no revise agents, as the dispatcher launches none at its cap (#366) | rfe-review SKILL.md Step 4 |
 | Self-correct (split) | 1 | `correction_cycle` | `tmp/split-config.yaml` | Before cycle; >= 1 → stop | rfe-split SKILL.md Step 3 |
 | Retry (auto-fix) | 1 | `retry_cycle` | `tmp/pipeline-state.yaml`, `tmp/pipeline-retry-ids.txt` | ERROR_COLLECT: retryable ids → one retry pass, else REPORT | pipeline_state.py ERROR_COLLECT |
 | Batch loop (auto-fix) | ceil(N/batch_size) | `batch` / `total_batches` | `tmp/pipeline-state.yaml`, `tmp/pipeline-batch-N-ids.txt` | BATCH_DONE: batch < total_batches → BATCH_START | pipeline_state.py advance() |
@@ -527,7 +532,8 @@ initialization to prevent reset on context compression re-entry.
 
 **Scope note**: `collect_recommendations --reassess` runs ONCE before the reassess
 loop (not per-cycle). Step 4e's `filter_for_revision.py` uses only reassess IDs
-(narrower than first-pass which uses all IDs).
+(narrower than first-pass which uses all IDs). It runs in both cycles, so each cycle's
+re-reviews are stamped; only the first cycle launches revise agents for its output.
 
 ---
 
@@ -836,7 +842,8 @@ failures that may not surface until production runs.
 ### 4.2 Review Pipeline Invariants
 
 - **`check_revised.py` must run after every revise pass** to correct false `auto_revised` flags (prevents spurious `rfe-creator-auto-revised` labels in Jira). The REPORT transition and `submit.py` start-up run it once more in `--lower-only` mode (A7): a revise agent's write can land after FIXUP, and the last reader must not trust a flag the content contradicts. Every pass also deletes the stale removed-context companion of an unchanged task, so `submit.py` never posts a removed-context comment for an item that was not revised.
-- **`preserve_review_state.py` save/restore must bracket every reassess cycle.** Exact field set preserved: `before_score`, `before_scores`, `auto_revised`, `auto_revised_cycle` (AISDLC-275; only the value the revise agent wrote, never lowered), `revision_history`, and a classification flag (`needs_attention_source: classification` with its reason, saved as `classification_flag`; AISDLC-191). State file (`-review-state.json`) survives the pipeline's `restore --keep-state` until the COLLECT / SPLIT_CORRECTION_CHECK reconcile (`scripts/reconcile_reviews.py`) re-applies and deletes it; the interactive skills' plain `restore` deletes it at once. **Not preserved**: general `needs_attention` / `needs_attention_reason` (any source other than `classification`) and `error` — these are implicitly cleared when the reassess cycle deletes and recreates the review file. This contradicts the "sticky" characterization of `needs_attention` in Section 5.1; in practice, a general `needs_attention=true` set during a first-pass review or revise is lost after reassess unless the new review agent independently re-sets it. A classification flag is the exception: `restore` re-raises it when the fresh review has no flag, and appends the saved classification sentence to the fresh reason (separated by `; `, once) when the fresh review carries a flag of another source.
+- **Every review wave with a filter seam is stamped before its revise baseline** (#366). `filter_for_revision.py` writes `reviewed_body_sha256` (the digest of the staged copy the assess agent scored) onto each review that validated and carries no `error`, at REVIEW → REVISE, both REASSESS_RESTORE branches and SPLIT_REVIEW → SPLIT_REVISE, and at the review skill's Step 3.5 and 4e, always before `_write_revise_baseline` records the review mtime the revise slot is gated on, so the stamp never moves that slot. Only the filter writes the field: the review and revise agents, `preserve_review_state.py` and `check_revised.py` never do (1.17 S, §5.12).
+- **`preserve_review_state.py` save/restore must bracket every reassess cycle.** Exact field set preserved: `before_score`, `before_scores`, `auto_revised`, `auto_revised_cycle` (AISDLC-275; only the value the revise agent wrote, never lowered), `revision_history`, and a classification flag (`needs_attention_source: classification` with its reason, saved as `classification_flag`; AISDLC-191). `reviewed_body_sha256` is excluded on purpose (#366): the saved value is the previous cycle's digest by construction, so restoring it would plant a stale stamp on a re-review a late agent write left without one; each wave's filter stamps its own. State file (`-review-state.json`) survives the pipeline's `restore --keep-state` until the COLLECT / SPLIT_CORRECTION_CHECK reconcile (`scripts/reconcile_reviews.py`) re-applies and deletes it; the interactive skills' plain `restore` deletes it at once. **Not preserved**: general `needs_attention` / `needs_attention_reason` (any source other than `classification`) and `error` — these are implicitly cleared when the reassess cycle deletes and recreates the review file. This contradicts the "sticky" characterization of `needs_attention` in Section 5.1; in practice, a general `needs_attention=true` set during a first-pass review or revise is lost after reassess unless the new review agent independently re-sets it. A classification flag is the exception: `restore` re-raises it when the fresh review has no flag, and appends the saved classification sentence to the fresh reason (separated by `; `, once) when the fresh review carries a flag of another source.
 - **`set-default` (not `set`) for cycle counters** — prevents counter reset on context compression re-entry.
 - **`before_score`/`before_scores` set once on first pass** (`FIRST_PASS=true`), preserved across all reassess cycles. Never overwritten.
 - **`filter_for_revision.py` intentionally includes split-recommended IDs** — revise fixes non-right-sizing rubric failures; revise agent cannot change scope (`revise-agent.md: "Do NOT split scope"`).
@@ -1174,6 +1181,28 @@ needs-attention reason of another source rather than written over it. The commen
 the hold's reason alone, and a lift gives the other reason back with its flag and label.
 The error prefixes (`revision_interrupted:`, `Revision interrupted:`) are unchanged.
 
+The producer is `filter_for_revision.py` (1.17 S), which both orchestrators already run after
+each review wave that has a filter seam: the dispatcher at REVIEW → REVISE, both
+REASSESS_RESTORE branches (the cap branch included) and SPLIT_REVIEW → SPLIT_REVISE, the
+review skill at Step 3.5 and 4e (SPLIT_RE_REVIEW has no seam). It stamps the digest
+(`jira_utils.body_sha256`, the helper submit compares with) of the staged copy the assess
+agent scored, `tmp/rfe-assess/single/<ID>.md` (`prep_assess.SINGLE_DIR`), never of the task
+file, onto every review that validated and carries no `error` (a stamped error stub would
+publish unreviewed text), and before `_write_revise_baseline`, so the stamp never releases a
+revise slot. It fails open per id: a missing or unreadable copy or a failed write is one
+stderr line, the id keeps its place in the output and the exit code stays 0 (a non-zero exit
+would abort the dispatcher's run), so a stamp that did not land degrades to the rules above,
+never to a publication. The same legacy path covers every review that never passes a seam:
+ids `check_resume` skips, reviews restored from the results repository, and a review a late
+agent write replaced after the stamp — none carries the digest, and each keeps the
+`auto_revised` rule. `preserve_review_state.py` neither saves nor restores the digest (§4.2).
+The review skill's second (last) re-assess cycle launches no revise agents, as the
+dispatcher launches none at its cap: a revision launched there would never be re-reviewed,
+and with the cycle's re-review stamped, submit would hold it. The digest does not close the
+pre-existing AISDLC-33 late review-agent write (old scores landing after the new wave
+launched): a late write the next seam stamps takes the current copy's digest, as it takes the
+re-raised `auto_revised` today.
+
 The two switches (AISDLC-279). The hold was first armed by `--auto-approve` alone, which
 the RFE production job passes; the Initiative jobs cannot pass it (the family declares no
 `state_map.approved`: label-only by design, AISDLC-206), and on them the 2026-09-29 shape would
@@ -1311,14 +1340,14 @@ agents write state.
 | Orchestration Step | Agent Launched | Agent Writes | Consumed By |
 |---|---|---|---|
 | Review Step 1 | Fetch agent | `rfe-tasks/{KEY}.md`, `rfe-originals/{KEY}.md`, `-comments.md` | Review Step 2 (via `prep_assess.py`) |
-| Review Step 2 | Assess agent | `/tmp/rfe-assess/single/{ID}.result.md` | Review Step 3 (review-agent reads via `{ASSESS_PATH}`) |
+| Review Step 2 | Assess agent | `tmp/rfe-assess/single/{ID}.result.md` | Review Step 3 (review-agent reads via `{ASSESS_PATH}`) |
 | Review Step 2 | Feasibility agent | `rfe-reviews/{ID}-feasibility.md` | Review Step 3 (review-agent reads via `{FEASIBILITY_PATH}`) |
 
 Feasibility agent inputs (not listed above): reads `rfe-tasks/{ID}.md` (task
 content), `rfe-tasks/{ID}-comments.md` (stakeholder comment history), and
 architecture context (`.context/architecture-context/`). Conditionally reads
 `artifacts/rfe-review-report.md` for re-review context (undocumented input path).
-| Review Step 3 | Review agent | `rfe-reviews/{ID}-review.md` (frontmatter) | Review Step 3.5 (`filter_for_revision.py`) |
+| Review Step 3 | Review agent | `rfe-reviews/{ID}-review.md` (frontmatter) | Review Step 3.5 (`filter_for_revision.py`, which also stamps `reviewed_body_sha256` on it from `tmp/rfe-assess/single/{ID}.md`) |
 | Review Step 3.5 | Revise agent | Modified `rfe-tasks/{ID}.md`, `auto_revised=true`, `-removed-context.yaml` | Review Step 4 (`collect_recommendations.py --reassess`) |
 | Split Step 1 | Split agent | Child `rfe-tasks/RFE-NNN.md`, `-split-status.yaml`, parent `status=Archived` | Split Step 2 (`collect_children.py`) |
 
@@ -1337,9 +1366,9 @@ the seam between subsystems.
 |---|---|---|---|
 | Create -> Review | `artifacts/rfe-tasks/RFE-NNN.md` (status=Draft) | `rfe-create` SKILL.md | `rfe-review` SKILL.md Step 1 |
 | Fetch -> Assess | `artifacts/rfe-tasks/{ID}.md`, `artifacts/rfe-originals/{ID}.md` | `fetch_issue.py` | `prep_assess.py` |
-| Assess -> Review Agent | `/tmp/rfe-assess/single/{ID}.result.md` | assess-rfe plugin | review-agent prompt |
+| Assess -> Review Agent | `tmp/rfe-assess/single/{ID}.result.md` | assess-rfe plugin | review-agent prompt |
 | Feasibility -> Review Agent | `artifacts/rfe-reviews/{ID}-feasibility.md` | feasibility-agent prompt | review-agent prompt |
-| Review Agent -> Filter | `artifacts/rfe-reviews/{ID}-review.md` (frontmatter) | review-agent prompt | `filter_for_revision.py` |
+| Review Agent -> Filter | `artifacts/rfe-reviews/{ID}-review.md` (frontmatter) | review-agent prompt | `filter_for_revision.py` (reads it; writes `reviewed_body_sha256` and a regression's `autorevise_reject` back) |
 | Revise Agent -> Reassess | Modified task file + auto_revised flag | revise-agent prompt | `collect_recommendations.py --reassess` |
 | Revise Agent -> Submit | `artifacts/rfe-tasks/{ID}-removed-context.yaml` | revise-agent prompt | `submit.py:_render_jira_comment()` |
 | Review agents -> Auto-Fix | Review frontmatter | review-agent prompt (REVIEW wave) | `pipeline_state.py` COLLECT via `collect_recommendations.py` |

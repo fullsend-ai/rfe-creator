@@ -452,3 +452,16 @@ def test_allowed_entries_are_still_needed():
     }
     stale = sorted((entries - matched) | present)
     assert not stale, stale
+
+
+def test_review_skill_launches_no_revise_in_its_last_cycle():
+    """#366: the review skill's second (last) re-assess cycle launches no revise agents, as the
+    dispatcher launches none at its cap: a revision launched then would never be re-reviewed,
+    and submit's interrupted-revision hold would hold the unreviewed text. The 4e filter still
+    runs in that cycle, for its regression rule and the reviewed_body_sha256 stamp."""
+    skill = body(read(".claude/skills/rfe-review/SKILL.md"))
+    step = skill.split("**4e. Filter for revision**", 1)[1].split("## Review Step 5", 1)[0]
+    assert "python3 scripts/filter_for_revision.py" in step
+    assert "In the second cycle launch no revise agents" in step
+    assert "After the second cycle, stop." in step
+    assert "After cycle 2, stop regardless of results." not in skill

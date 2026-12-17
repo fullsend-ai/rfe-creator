@@ -14,12 +14,14 @@ Usage:
                              [--generate-report --report-timestamp TS]
 
 --auto-approve transitions each qualifying item to the type's approved status and implies
---hold-interrupted. --hold-interrupted holds an existing item whose body changed while its
-review never recorded auto_revised, or records a revise pass (auto_revised_cycle) behind the
-last one the pipeline launched for it (an interrupted revision, pipeline correctness reference
-§5.12) instead of publishing it. A review that records reviewed_body_sha256, the digest of
-the text it scored, decides on its own: equal to the body's digest, the body is published;
-unequal, it is held. A present review that does not pass the schema holds a changed body
+--hold-interrupted. --hold-interrupted holds an existing item whose changed body is not the
+text its review scored instead of publishing it (pipeline correctness reference §5.12): the
+review's reviewed_body_sha256, which filter_for_revision.py stamps after each review wave from
+the copy the assess agent scored, decides — equal to the body's digest, the body is
+published; unequal, it is held. A review without the digest keeps the auto_revised rule: the
+body is held while the review never recorded auto_revised, or records a revise pass
+(auto_revised_cycle) behind the last one the pipeline launched for it (an interrupted
+revision). A present review that does not pass the schema holds a changed body
 too. Every non-interactive run that does not auto-approve must
 pass it. An interactive submit (the /rfe-submit skill) passes neither and keeps the update
 path: a user who edited the task file by hand is making a manual revision. --hold-splits

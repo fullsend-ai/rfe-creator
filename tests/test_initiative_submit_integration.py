@@ -50,6 +50,33 @@ def art_dir(tmp_path):
     os.chdir(orig)
 
 
+@pytest.fixture
+def cwd_art_dir(tmp_path):
+    """A working directory laid out as the pipeline runs: ``artifacts/<dirs>`` under cwd.
+
+    filter_for_revision.py resolves ``artifacts/<reviews>`` and the staged copy
+    ``tmp/rfe-assess/single`` from cwd, so the stamp end-to-end tests run from here and pass
+    ``artifacts`` as submit's --artifacts-dir. Yields the cwd."""
+    for d in ["initiatives", "initiative-reviews", "initiative-originals"]:
+        os.makedirs(tmp_path / "artifacts" / d)
+    orig = os.getcwd()
+    os.chdir(tmp_path)
+    yield str(tmp_path)
+    os.chdir(orig)
+
+
+FILTER_SCRIPT = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "scripts", "filter_for_revision.py")
+)
+
+
+def _run_filter(cwd, *ids):
+    """Run filter_for_revision.py, the stamp writer, as both orchestrators do."""
+    return subprocess.run(
+        [sys.executable, FILTER_SCRIPT, *ids], capture_output=True, text=True, cwd=cwd
+    )
+
+
 def _run_submit(artifacts_dir, server_url, extra_flags=None):
     """Run submit.py --type initiative (non-dry-run) against the jira-emulator."""
     env = {
@@ -283,8 +310,9 @@ class TestLabelOnly:
 class TestInterruptedRevisionHold:
     """The Initiative jobs run with auto-approve off (AISDLC-206 D3), so they pass
     --hold-interrupted to get the submit hold of reference §5.12 (AISDLC-279): an existing
-    Initiative whose body changed while its review never recorded ``auto_revised`` is held
-    under the type's own labels and directories, not published. Without the switch the
+    Initiative whose changed body is not the text its review scored (``reviewed_body_sha256``,
+    #366; without it, a review that never recorded ``auto_revised``) is held under the type's
+    own labels and directories, not published. Without the switch the
     update path stands. The hold's mechanics are covered on the RFE type in
     tests/test_submit_integration.py::TestInterruptedRevisionHold."""
 
@@ -379,6 +407,43 @@ class TestInterruptedRevisionHold:
         assert issue["fields"]["labels"] == ["initiative-needs-attention"]
         fm = _read_frontmatter(f"{art_dir}/initiative-reviews/RHAISTRAT-1234-review.md")
         assert fm["pass"] is False
+        assert fm["error"].startswith("revision_interrupted: body differs from the reviewed text")
+
+    def _stage_and_filter(self, cwd):
+        """Stage the task as prep_assess does, then run the real filter (the stamp writer)."""
+        with open(f"{cwd}/artifacts/initiatives/RHAISTRAT-1234.md") as f:
+            _write(f"{cwd}/tmp/rfe-assess/single/RHAISTRAT-1234.md", f.read())
+        r = _run_filter(cwd, "RHAISTRAT-1234")
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == ""  # a passing review is not sent to revision
+        fm = _read_frontmatter(f"{cwd}/artifacts/initiative-reviews/RHAISTRAT-1234-review.md")
+        assert len(fm["reviewed_body_sha256"]) == 64
+
+    def test_the_filter_stamp_publishes_a_reviewed_revision(self, cwd_art_dir, jira):
+        self._seed(f"{cwd_art_dir}/artifacts", jira)
+        self._stage_and_filter(cwd_art_dir)
+        r = _run_submit("artifacts", jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted" not in r.stdout
+        assert "RHAISTRAT-1234: Updated" in r.stdout
+        issue = jira.get("RHAISTRAT-1234")
+        assert "Rewritten" in self._desc_text(issue)
+        assert "initiative-needs-attention" not in issue["fields"]["labels"]
+
+    def test_the_filter_stamp_holds_a_body_edited_after_it(self, cwd_art_dir, jira):
+        base = f"{cwd_art_dir}/artifacts"
+        self._seed(base, jira)
+        self._stage_and_filter(cwd_art_dir)
+        with open(f"{base}/initiatives/RHAISTRAT-1234.md", "a") as f:
+            f.write("\nAn edit made after the review scored the text.\n")
+        r = _run_submit("artifacts", jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (body differs from the reviewed text)" in r.stdout
+        assert "RHAISTRAT-1234: Updated" not in r.stdout
+        issue = jira.get("RHAISTRAT-1234")
+        assert "Original content." in self._desc_text(issue)
+        assert issue["fields"]["labels"] == ["initiative-needs-attention"]
+        fm = _read_frontmatter(f"{base}/initiative-reviews/RHAISTRAT-1234-review.md")
         assert fm["error"].startswith("revision_interrupted: body differs from the reviewed text")
 
 
