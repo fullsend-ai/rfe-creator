@@ -23,6 +23,10 @@ Reviewed contract changes so far:
     family: no alias key). The two renamed keys are the whole diff — every per-field byte is
     unchanged, and `frontmatter.py schema initiative-task` still names the member's schema
     through the family alias (the argparse converter), so no stored artifact changes.
+  * #366: every review schema gains the optional `reviewed_body_sha256` (string, 64 lower-case
+    hex digits, no `default`), the digest of the body the review scored, read by submit.py's
+    interrupted-revision hold. Without a default, apply_defaults never writes it, so no
+    stored artifact changes until a writer stamps it.
 """
 
 import difflib

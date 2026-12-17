@@ -51,6 +51,7 @@ rather than requiring a specific status.
 | `needs_attention_source` | absent / `feasibility` / `alignment` / `rubric` / `classification` / `agent` | Where the flag came from (AISDLC-442). Written by the review agent with `needs_attention=true`; scripts that raise the flag themselves leave it absent. No schema default: a review without it gains no key. Read by the REASSESS_FIXUP clear (N8); an absent source is never cleared. `classification` (AISDLC-191: the item reads as another registered type) is never cleared automatically | `artifact_utils.py` `_review_schema` |
 | `needs_attention_dimension` | absent / one of the type's score fields | The score dimension a `feasibility` or `rubric` flag concerns (prescriptive HOW: `open_to_how`). No schema default | `artifact_utils.py` `_review_schema` |
 | `auto_revised_cycle` | absent / int ≥ 0 | The revise pass whose agent completed (AISDLC-275): `0` for REVISE / SPLIT_REVISE, the reassess cycle for REASSESS_REVISE (the `REVISE_CYCLE` launch var). Written only by the revise agent, in the same `frontmatter.py set` as `auto_revised=true`; carried through re-reviews by `preserve_review_state.py` (raised only, to the value saved from the agent's write). `check_revised.py` never touches it. No schema default. Read by the submit hold (§5.12) | `artifact_utils.py` `_review_schema` |
+| `reviewed_body_sha256` | absent / 64 lower-case hex digits | The digest (`jira_utils.body_sha256`: SHA-256 of `strip_metadata(text).strip()`, the normalisation `body_changed` uses) of the exact body the review scored (#366). Decides the submit hold on its own when present: equal to the task body's digest, the body is published; unequal, it is held (§5.12). No schema default. No writer yet: until one stamps it, every review keeps the `auto_revised` rule | `artifact_utils.py` `_review_schema` |
 | `error` | `null` / string | Machine-readable failure category | `artifact_utils.py:116` |
 | `feasibility` | `feasible` / `infeasible` / `indeterminate` | Architecture feasibility assessment | `artifact_utils.py:89` |
 | `scores` | dict: `{what, why, open_to_how, not_a_task, right_sized}` (each 0-2) | Per-criterion rubric scores; drives recommendation logic | `artifact_utils.py:101-111` |
@@ -1145,6 +1146,34 @@ holds an item whose review already carries the `revision_interrupted:` record, s
 later-pass hold stays held where the state file is gone (a manual submit job in another
 workspace).
 
+**Which text a review scored (#366).** `auto_revised` and the per-pass marker are proxies
+for one question: is the body on disk the text a review scored? Neither can represent a body
+a person edited and a re-review scored, which automation then submits: `auto_revised` is
+false and the body differs from its original, so the item was held with no way out. A review
+may record `reviewed_body_sha256`, the digest of the body it scored (field table, §1). Inside
+the hold branch (a hold switch, an existing item, a changed body), a review that records it
+decides on its own: equal to the task body's digest, the body is published, whatever
+`auto_revised` and the per-pass marker say; unequal, the body is held, with `auto_revised`
+true as well — a completed revise pass whose re-review never ran, or an edit made after a
+re-review. A review without the field keeps the rules above unchanged. A review that already
+carries the `revision_interrupted:` record is held again whatever the digest: the first hold
+overwrote the verdict, and the way out is a re-review. A present review that does not pass
+the review schema says nothing about which text was scored, so under a hold switch a changed
+body is held too (before #366 it was published unreviewed: `review_data` was None and the
+hold required it). The record is written without the schema check
+(`artifact_utils.update_frontmatter_unvalidated`), since `check_resume` reads the review
+laxly and would otherwise skip the re-review; the switch-less lift below reads and clears
+it the same way. The reason names the case. `auto_revised`
+false with no or an unequal digest says no review of this text is recorded. An unequal
+digest under `auto_revised` true names the mismatch. An unreadable review says so. All three
+advise a re-review of the local text (`/rfe-review --type <type> <ID>`) followed by a
+submit, or an interactive submit, and warn that a pipeline re-run re-fetches the item and
+discards the local text. The missing or behind per-pass marker keeps its text, since a
+pipeline re-run does clear that one. A hold's reason is appended (with `; `) to a
+needs-attention reason of another source rather than written over it. The comment carries
+the hold's reason alone, and a lift gives the other reason back with its flag and label.
+The error prefixes (`revision_interrupted:`, `Revision interrupted:`) are unchanged.
+
 The two switches (AISDLC-279). The hold was first armed by `--auto-approve` alone, which
 the RFE production job passes; the Initiative jobs cannot pass it (the family declares no
 `state_map.approved`: label-only by design, AISDLC-206), and on them the 2026-09-29 shape would
@@ -1177,7 +1206,10 @@ the body before the rewrite (a later run that reviews the published body does). 
 is cleared before the post-submit hash is recorded: a recorded hash marks the item processed,
 and a processed item whose review still carried the hold would never be fetched again to
 repair it, so a failed clear leaves the hash unrecorded (run red, task not `Submitted`) and
-the next scheduled run reviews the published body afresh. Only the hold's own flag is lifted — a
+the next scheduled run reviews the published body afresh. The lift keys on the record as the
+hold wrote it, read without the schema check, so a hold recorded on a review the schema
+rejects is lifted and cleared the same way (`update_frontmatter_unvalidated`, the rest of the
+review left as it was). Only the hold's own flag is lifted — a
 needs-attention reason that does not start with `Revision interrupted:` was written by
 someone else and stays with its label and comment. Pinned
 by `TestInterruptedRevisionHold` in `tests/test_submit_integration.py` (the matrix: each

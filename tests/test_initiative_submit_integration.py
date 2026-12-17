@@ -344,6 +344,43 @@ class TestInterruptedRevisionHold:
         assert "Rewritten" in self._desc_text(issue)
         assert "initiative-needs-attention" not in issue["fields"]["labels"]
 
+    @staticmethod
+    def _stamp(art_dir, body):
+        """Record on the review the digest of ``body`` (reviewed_body_sha256, #366)."""
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+        import jira_utils
+
+        path = f"{art_dir}/initiative-reviews/RHAISTRAT-1234-review.md"
+        with open(path) as f:
+            text = f.read()
+        stamp = f"reviewed_body_sha256: {jira_utils.body_sha256(body)}\n"
+        _write(path, text.replace("needs_attention:", f"{stamp}needs_attention:", 1))
+
+    def test_a_reviewed_revision_is_published_under_the_switch(self, art_dir, jira):
+        self._seed(art_dir, jira)
+        self._stamp(art_dir, self.REWRITE)
+        r = _run_submit(art_dir, jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted" not in r.stdout
+        assert "RHAISTRAT-1234: Updated" in r.stdout
+        issue = jira.get("RHAISTRAT-1234")
+        assert "Rewritten" in self._desc_text(issue)
+        assert "initiative-needs-attention" not in issue["fields"]["labels"]
+
+    def test_a_body_changed_after_its_review_is_held(self, art_dir, jira):
+        self._seed(art_dir, jira)
+        self._stamp(art_dir, "## Objective\n\nThe text the review scored.\n")
+        r = _run_submit(art_dir, jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (body differs from the reviewed text)" in r.stdout
+        assert "RHAISTRAT-1234: Updated" not in r.stdout
+        issue = jira.get("RHAISTRAT-1234")
+        assert "Original content." in self._desc_text(issue)
+        assert issue["fields"]["labels"] == ["initiative-needs-attention"]
+        fm = _read_frontmatter(f"{art_dir}/initiative-reviews/RHAISTRAT-1234-review.md")
+        assert fm["pass"] is False
+        assert fm["error"].startswith("revision_interrupted: body differs from the reviewed text")
+
 
 class TestSecondPassInterruptedHold:
     """AISDLC-275 on the Initiative type: a second revise pass cut off after its body edit

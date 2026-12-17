@@ -9,6 +9,7 @@ Environment variables:
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -809,6 +810,17 @@ def strip_metadata(markdown):
     cleaned = "\n".join(result)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
+
+
+def body_sha256(markdown):
+    """The SHA-256 hex digest of the body ``markdown`` publishes, as submit compares it:
+    ``strip_metadata(markdown).strip()``, UTF-8 encoded (#366).
+
+    The one digest of the review field ``reviewed_body_sha256``: the writer stamps it from
+    the copy of the task the assess agent scored, and submit.py's interrupted-revision hold
+    compares it with the task body on disk. Both sides must call this helper, so the two
+    digests can only differ when the texts do."""
+    return hashlib.sha256(strip_metadata(markdown).strip().encode("utf-8")).hexdigest()
 
 
 def normalize_for_compare(text):

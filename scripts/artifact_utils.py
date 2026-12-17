@@ -306,8 +306,8 @@ def _task_schema(desc):
 def _review_schema(desc):
     """The ``<type>-review`` schema. Field order: id, local_id, type, tracker_ref, the shared
     review fields (scores / before_scores nested over ``schema.review.score_fields``; the
-    needs_attention_source / needs_attention_dimension pair and auto_revised_cycle close
-    them), then
+    needs_attention_source / needs_attention_dimension pair, auto_revised_cycle and
+    reviewed_body_sha256 close them), then
     the type's extra fields appended last (initiative: alignment, whose default is the
     string "not_assessed" so an item with no RHAISTRAT parent reads the same here as in
     its alignment file)."""
@@ -355,6 +355,16 @@ def _review_schema(desc):
             # the last pass the pipeline launched for the item. No `default` key: a review
             # that never sets it stays byte-identical.
             "auto_revised_cycle": {"type": "int", "required": False},
+            # #366: the digest (jira_utils.body_sha256) of the exact body this review scored.
+            # submit.py's interrupted-revision hold publishes a changed body under a hold
+            # switch when it equals the task body and holds it when it differs. No `default`
+            # key: a review that never sets it stays byte-identical and keeps the
+            # auto_revised rule.
+            "reviewed_body_sha256": {
+                "type": "string",
+                "required": False,
+                "pattern": r"^[0-9a-f]{64}$",
+            },
         }
     )
     schema.update(_extra_fields(desc, "schema.review.extra_fields"))
@@ -773,6 +783,31 @@ def update_frontmatter(path, updates, schema_type):
 
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
+
+
+def update_frontmatter_unvalidated(path, updates):
+    """update_frontmatter without the schema check: merge ``updates`` into the existing block
+    (replaced when unparseable) and rewrite, keeping the body.
+
+    For the writers that must record a fact on a file the schema already rejects:
+    submit.py's interrupted-revision hold on a review that does not pass the review schema
+    (#366), and the switch-less lift that clears that record once the body is published.
+    update_frontmatter would refuse the merged record, and a hold that is not on disk is no
+    hold — check_resume reads the review laxly and would skip the re-review on a leftover
+    ``pass: true``. Every other writer goes through update_frontmatter.
+
+    Raises:
+        FileNotFoundError: if the file doesn't exist
+    """
+    try:
+        data, body = read_frontmatter(path)
+    except ValidationError as exc:
+        print(f"Warning: replacing unparseable frontmatter — {exc}", file=sys.stderr)
+        data, body = {}, _body_without_frontmatter(path)
+    data.update(updates)
+    yaml_str = yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"---\n{yaml_str}---\n{body}")
 
 
 def append_frontmatter_field(path, name, value, schema_type):

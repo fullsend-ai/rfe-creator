@@ -2529,6 +2529,475 @@ class TestSecondPassInterruptedHold:
         assert submit._launched_revise_passes(MEMBER, str(path)) == {}
 
 
+class TestReviewedBodyDigestHold:
+    """#366 (dry run unless noted): a review recording ``reviewed_body_sha256``, the digest of
+    the text it scored, decides the interrupted-revision hold on its own. Equal to the task
+    body's digest, the changed body is published under a hold switch (a human revision a
+    re-review scored); unequal, it is held. A review without it keeps today's rule. A present
+    review that does not pass the schema holds a changed body. The Jira side is covered against
+    the emulator in tests/test_submit_integration.py::TestInterruptedRevisionHold."""
+
+    ORIGINAL = "## Problem\n\nOriginal content.\n"
+    EDIT = "## Problem\n\nEdited by a person, then re-reviewed.\n"
+    TASK = "---\nrfe_id: RHAIRFE-1234\ntitle: Test RFE\npriority: Major\nstatus: Ready\n---\n{body}"
+    REVIEW = "{art_dir}/rfe-reviews/RHAIRFE-1234-review.md"
+
+    @staticmethod
+    def _digest(body):
+        import jira_utils
+
+        return jira_utils.body_sha256(body)
+
+    def _seed(self, art_dir, auto_revised="false", digest_of=None, extra="", body=None):
+        """An existing item whose task body (``body``, default EDIT) differs from its
+        original; the review records the digest of ``digest_of`` when given."""
+        _write(f"{art_dir}/rfe-originals/RHAIRFE-1234.md", self.ORIGINAL)
+        _write(f"{art_dir}/rfe-tasks/RHAIRFE-1234.md", self.TASK.format(body=body or self.EDIT))
+        fields = extra
+        if digest_of is not None:
+            fields += f"reviewed_body_sha256: {self._digest(digest_of)}\n"
+        review = REVIEW_FM.format(rfe_id="RHAIRFE-1234", auto_revised=auto_revised)
+        review = review.replace("needs_attention:", f"{fields}needs_attention:", 1)
+        path = self.REVIEW.format(art_dir=art_dir)
+        _write(path, review)
+        return path
+
+    def _pipeline_state(self, art_dir, launched):
+        _write(
+            f"{art_dir}/tmp/pipeline-state.yaml",
+            "phase: DONE\ntype: rfe\nreassess_cycle: 2\n"
+            f"revise_passes:\n  RHAIRFE-1234: {launched}\n",
+        )
+
+    @pytest.mark.parametrize("switch", ["--auto-approve", "--hold-interrupted"])
+    def test_a_reviewed_human_revision_is_published(self, art_dir, switch):
+        """The issue's reproduction: auto_revised false (a person edited the body) and the
+        review scored exactly that body."""
+        review = self._seed(art_dir, digest_of=self.EDIT)
+        before = open(review).read()
+        stdout, stderr, rc = _run_submit(art_dir, [switch])
+        assert rc == 0, stderr
+        assert "revision interrupted" not in stdout
+        assert "Would update" in stdout
+        assert "Label only" not in stdout
+        assert open(review).read() == before
+
+    def test_the_digest_ignores_what_submit_does_not_publish(self, art_dir):
+        """The digest is taken over strip_metadata(...).strip(), like body_changed: an HTML
+        comment and surrounding blank lines added after the review change nothing."""
+        self._seed(
+            art_dir,
+            digest_of=self.EDIT,
+            body=f"\n<!-- a note for reviewers -->\n{self.EDIT}\n\n",
+        )
+        stdout, stderr, rc = _run_submit(art_dir, ["--hold-interrupted"])
+        assert rc == 0, stderr
+        assert "revision interrupted" not in stdout
+        assert "Would update" in stdout
+
+    @pytest.mark.parametrize("auto_revised", ["false", "true"])
+    @pytest.mark.parametrize("switch", ["--auto-approve", "--hold-interrupted"])
+    def test_a_body_edited_after_its_review_is_held(self, art_dir, switch, auto_revised):
+        review = self._seed(
+            art_dir, auto_revised=auto_revised, digest_of="## Problem\n\nThe reviewed text.\n"
+        )
+        before = open(review).read()
+        stdout, stderr, rc = _run_submit(art_dir, [switch])
+        assert rc == 0, stderr
+        assert "Label only" in stdout
+        assert "revision interrupted (body differs from the reviewed text)" in stdout
+        assert "Would add labels: rfe-creator-needs-attention" in stdout
+        assert "Would post needs-attention comment" in stdout
+        assert "Would update" not in stdout
+        assert "rfe-creator-auto-revised" not in stdout
+        assert "Would transition" not in stdout
+        assert open(review).read() == before  # a dry run writes nothing
+
+    def test_a_completed_revise_pass_never_re_reviewed_is_held(self, art_dir):
+        """A new hold (intended): the revise pass completed (marker equals the launched pass)
+        but its re-review never ran, so the digest is still the one of the text before the
+        rewrite. Without a digest this item was published."""
+        self._seed(
+            art_dir,
+            auto_revised="true",
+            digest_of=self.ORIGINAL,
+            extra="auto_revised_cycle: 1\n",
+        )
+        self._pipeline_state(art_dir, launched=1)
+        stdout, stderr, rc = _run_submit(art_dir, ["--hold-interrupted"])
+        assert rc == 0, stderr
+        assert "revision interrupted (body differs from the reviewed text)" in stdout
+        assert "Would update" not in stdout
+
+    def test_a_matching_digest_settles_the_per_pass_clause(self, art_dir):
+        """The per-pass marker is a proxy for the same question: a review that scored the body
+        on disk publishes it even though the marker is behind the launched pass."""
+        self._seed(
+            art_dir, auto_revised="true", digest_of=self.EDIT, extra="auto_revised_cycle: 0\n"
+        )
+        self._pipeline_state(art_dir, launched=1)
+        stdout, stderr, rc = _run_submit(art_dir, ["--hold-interrupted"])
+        assert rc == 0, stderr
+        assert "revision interrupted" not in stdout
+        assert "Would update" in stdout
+        assert "rfe-creator-auto-revised" in stdout
+
+    @pytest.mark.parametrize(
+        "auto_revised,held", [("false", True), ("true", False)], ids=["false", "true"]
+    )
+    def test_without_a_digest_today_s_rule_stands(self, art_dir, auto_revised, held):
+        self._seed(art_dir, auto_revised=auto_revised)
+        stdout, stderr, rc = _run_submit(art_dir, ["--hold-interrupted"])
+        assert rc == 0, stderr
+        if held:
+            assert "revision interrupted (auto_revised false)" in stdout
+            assert "Would update" not in stdout
+        else:
+            assert "revision interrupted" not in stdout
+            assert "Would update" in stdout
+
+    def test_a_recorded_hold_holds_whatever_the_digest(self, art_dir):
+        """The first hold overwrote the verdict; the way out is a re-review, which writes a
+        fresh review without the hold record."""
+        self._seed(
+            art_dir,
+            digest_of=self.EDIT,
+            extra=(
+                "error: 'revision_interrupted: auto_revised false, no reviewed_body_sha256'\n"
+                "needs_attention_reason: 'Revision interrupted: held'\n"
+            ),
+        )
+        stdout, stderr, rc = _run_submit(art_dir, ["--hold-interrupted"])
+        assert rc == 0, stderr
+        assert "revision interrupted (held by an earlier submit)" in stdout
+        assert "Would update" not in stdout
+        assert "Would post needs-attention comment" not in stdout
+
+    def test_without_a_switch_a_mismatch_still_updates(self, art_dir):
+        """The interactive carve-out is untouched: a human at submit is trusted."""
+        self._seed(art_dir, digest_of=self.ORIGINAL)
+        stdout, stderr, rc = _run_submit(art_dir)
+        assert rc == 0, stderr
+        assert "revision interrupted" not in stdout
+        assert "Would update" in stdout
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            "reviewed_body_sha256: not-a-digest\n",  # an old consumer's view: invalid field
+            "score: high\n",  # any other schema failure
+        ],
+        ids=["bad-digest", "bad-score"],
+    )
+    @pytest.mark.parametrize("switch", ["--auto-approve", "--hold-interrupted"])
+    def test_an_unreadable_review_holds_a_changed_body(self, art_dir, switch, broken):
+        review = self._seed(art_dir, extra=broken)
+        if broken.startswith("score:"):
+            text = open(review).read().replace("score: 9\n", "", 1)
+            _write(review, text)
+        before = open(review).read()
+        stdout, stderr, rc = _run_submit(art_dir, [switch])
+        assert rc == 0, stderr
+        assert "Warning: cannot read review for RHAIRFE-1234" in stderr
+        assert "revision interrupted (review unreadable)" in stdout
+        assert "Would update" not in stdout
+        assert open(review).read() == before
+
+    def test_an_unreadable_review_without_a_switch_updates_as_today(self, art_dir):
+        self._seed(art_dir, extra="reviewed_body_sha256: not-a-digest\n")
+        stdout, stderr, rc = _run_submit(art_dir)
+        assert rc == 0, stderr
+        assert "revision interrupted" not in stdout
+        assert "Would update" in stdout
+
+    def test_an_unreadable_review_over_an_unchanged_body_is_not_held(self, art_dir):
+        self._seed(art_dir, extra="reviewed_body_sha256: not-a-digest\n", body=self.ORIGINAL)
+        stdout, stderr, rc = _run_submit(art_dir, ["--hold-interrupted"])
+        assert rc == 0, stderr
+        assert "revision interrupted" not in stdout
+
+    # ── Live path, in-process, Jira writes recorded ─────────────────────────────────────
+
+    def _run_live(self, monkeypatch, art_dir, *flags):
+        """submit.main() in-process (non-dry-run, fake credentials): the conflict check
+        reports no conflict on a matching binding, every Jira write is recorded with its
+        arguments. Returns (rc, writes)."""
+        import submit as submit_mod
+
+        for key in list(os.environ):
+            if key.startswith("RFE_CREATOR_") or key in type_registry.HEADLESS_MARKER_VARS:
+                monkeypatch.delenv(key, raising=False)
+        for key, value in FAKE_CREDS.items():
+            monkeypatch.setenv(key, value)
+        fields = {
+            "status": {"name": "New"},
+            "project": {"key": "RHAIRFE"},
+            "issuetype": {"name": "Feature Request"},
+        }
+        monkeypatch.setattr(
+            submit_mod, "check_description_conflict", lambda *a, **k: (False, fields)
+        )
+        writes = []
+
+        def recorder(name):
+            def fake(*args, **kwargs):
+                writes.append((name, args[3:]))
+                return True
+
+            return fake
+
+        for name in (
+            "update_issue",
+            "swap_labels",
+            "remove_labels",
+            "add_labels",
+            "add_comment",
+            "transition_issue",
+            "create_issue",
+        ):
+            monkeypatch.setattr(submit_mod, name, recorder(name))
+        monkeypatch.setattr(submit_mod, "update_snapshot_hashes", lambda *a, **k: None)
+        monkeypatch.setattr(sys, "argv", ["submit.py", "--artifacts-dir", art_dir, *flags])
+        with pytest.raises(SystemExit) as exc:
+            submit_mod.main()
+        return exc.value.code, writes
+
+    @staticmethod
+    def _comments(writes):
+        return [repr(args) for name, args in writes if name == "add_comment"]
+
+    def test_a_held_mismatch_is_recorded_on_the_review(self, monkeypatch, art_dir):
+        import artifact_utils
+
+        review = self._seed(art_dir, digest_of=self.ORIGINAL)
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        assert "update_issue" not in [name for name, _ in writes]
+        data, _ = artifact_utils.read_frontmatter(review)
+        assert data["pass"] is False
+        assert data["error"] == (
+            "revision_interrupted: body differs from the reviewed text"
+            " (reviewed_body_sha256 mismatch)"
+        )
+        assert data["needs_attention"] is True
+        assert data["needs_attention_reason"].startswith("Revision interrupted:")
+        assert "differs from the reviewed text" in data["needs_attention_reason"]
+        assert data["reviewed_body_sha256"] == self._digest(self.ORIGINAL)  # left as scored
+        assert len(self._comments(writes)) == 1
+
+    def test_a_reviewed_human_revision_is_published_live(self, monkeypatch, art_dir):
+        import artifact_utils
+
+        review = self._seed(art_dir, digest_of=self.EDIT)
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        assert [name for name, _ in writes][0] == "update_issue"
+        data, _ = artifact_utils.read_frontmatter(review)
+        assert data.get("error") is None
+        assert data["pass"] is True
+
+    def test_the_hold_appends_to_a_foreign_reason_and_the_lift_gives_it_back(
+        self, monkeypatch, art_dir
+    ):
+        import artifact_utils
+
+        review = self._seed(art_dir, extra="needs_attention_reason: Customer legal review\n")
+        text = open(review).read().replace("needs_attention: false", "needs_attention: true")
+        _write(review, text)
+
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        data, _ = artifact_utils.read_frontmatter(review)
+        assert data["error"].startswith("revision_interrupted:")
+        assert data["needs_attention_reason"].startswith(
+            "Customer legal review; Revision interrupted:"
+        )
+        (comment,) = self._comments(writes)
+        assert "Revision interrupted:" in comment
+        assert "Customer legal review" not in comment  # the comment is the hold's alone
+
+        # A switch-less run publishes the held text and lifts the hold's own part only.
+        rc, writes = self._run_live(monkeypatch, art_dir)
+        assert rc == 0
+        assert "update_issue" in [name for name, _ in writes]
+        data, _ = artifact_utils.read_frontmatter(review)
+        assert data.get("error") is None
+        assert data["needs_attention"] is True
+        assert data["needs_attention_reason"] == "Customer legal review"
+
+    def test_an_unreadable_review_records_the_hold_laxly(self, monkeypatch, art_dir):
+        """A hold that is not on disk is no hold: the record is written although the review
+        does not pass the schema, and check_resume (a lax reader) then redoes the item."""
+        import artifact_utils
+        import check_resume
+
+        review = self._seed(art_dir, extra="reviewed_body_sha256: not-a-digest\n")
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        assert "update_issue" not in [name for name, _ in writes]
+        data, body = artifact_utils.read_frontmatter(review)
+        assert data["pass"] is False
+        assert data["error"] == "revision_interrupted: review does not pass the schema"
+        assert data["needs_attention"] is True
+        assert data["reviewed_body_sha256"] == "not-a-digest"  # the rest is left as it was
+        assert "Looks good." in body
+        assert check_resume.check_resume(["RHAIRFE-1234"], [], art_dir) == (["RHAIRFE-1234"], [])
+
+        # A re-run over the held artifacts holds again without a second comment.
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        assert "update_issue" not in [name for name, _ in writes]
+        assert self._comments(writes) == []
+
+    def test_a_switch_less_submit_lifts_an_unreadable_review_hold(self, monkeypatch, art_dir):
+        """The interactive submit the hold's comment recommends lifts a hold recorded on a
+        review the schema rejects: the lift reads the record laxly, as the hold wrote it, and
+        clears it without the schema check, so the review stops saying the description was
+        left as it was once it is published (the run report and bootstrap key on that error)."""
+        import artifact_utils
+
+        review = self._seed(art_dir, extra="reviewed_body_sha256: not-a-digest\n")
+        rc, writes = self._run_live(monkeypatch, art_dir, "--hold-interrupted")
+        assert rc == 0
+        assert "update_issue" not in [name for name, _ in writes]
+
+        rc, writes = self._run_live(monkeypatch, art_dir)
+        assert rc == 0
+        assert "update_issue" in [name for name, _ in writes]
+        (label_write,) = [args for name, args in writes if name == "swap_labels"]
+        assert "rfe-creator-needs-attention" in label_write[-1]  # removed, not re-added
+        assert self._comments(writes) == []
+        data, body = artifact_utils.read_frontmatter(review)
+        assert data.get("error") is None
+        assert data["needs_attention"] is False
+        assert data.get("needs_attention_reason") is None
+        assert data["pass"] is False
+        assert data["reviewed_body_sha256"] == "not-a-digest"  # the rest is left as it was
+        assert "Looks good." in body
+
+    # ── Unit level ──────────────────────────────────────────────────────────────────
+
+    CMD = "/rfe-review --type rfe RHAIRFE-1234"
+
+    def test_messages_tell_the_cases_apart(self):
+        import submit
+
+        digest = self._digest(self.EDIT)
+        other = self._digest(self.ORIGINAL)
+        cases = {
+            "unreadable": submit._interrupted_hold(None, None, digest, self.CMD),
+            "no-digest": submit._interrupted_hold({"auto_revised": False}, None, digest, self.CMD),
+            "false-mismatch": submit._interrupted_hold(
+                {"auto_revised": False, "reviewed_body_sha256": other}, None, digest, self.CMD
+            ),
+            "true-mismatch": submit._interrupted_hold(
+                {"auto_revised": True, "reviewed_body_sha256": other}, None, digest, self.CMD
+            ),
+            "pass": submit._interrupted_hold({"auto_revised": True}, (1, None), digest, self.CMD),
+        }
+        reasons = {name: hold[0] for name, hold in cases.items()}
+        assert len(set(reasons.values())) == len(reasons)
+        for name, (reason, error, note) in cases.items():
+            assert reason.startswith("Revision interrupted:"), name
+            assert error.startswith("revision_interrupted:"), name
+            assert note.startswith("revision interrupted ("), name
+            assert "never recorded auto_revised" not in reason, name
+        for name in ("unreadable", "no-digest", "false-mismatch", "true-mismatch"):
+            # A pipeline re-run discards the local text: the remedy is a re-review of it.
+            assert self.CMD in reasons[name], name
+            assert "discards the local text" in reasons[name], name
+            assert "re-run the pipeline" not in reasons[name], name
+        assert "auto_revised is false" in reasons["no-digest"]
+        assert "carries no reviewed_body_sha256" in reasons["no-digest"]
+        assert "differs from the reviewed text" in reasons["false-mismatch"]
+        assert "differs from the reviewed text" in reasons["true-mismatch"]
+        assert "does not pass the review schema" in reasons["unreadable"]
+        # The per-pass case keeps today's text: a pipeline re-run does clear it.
+        assert "revise pass 1" in reasons["pass"]
+        assert "auto_revised_cycle marker is missing" in reasons["pass"]
+
+    @pytest.mark.parametrize(
+        "review,interrupted,held",
+        [
+            ({"auto_revised": False, "reviewed_body_sha256": "MATCH"}, None, False),
+            ({"auto_revised": True, "reviewed_body_sha256": "MATCH"}, (1, 0), False),
+            ({"auto_revised": True, "reviewed_body_sha256": "0" * 64}, None, True),
+            ({"auto_revised": False, "reviewed_body_sha256": "0" * 64}, None, True),
+            ({"auto_revised": False}, None, True),
+            ({"auto_revised": True}, None, False),
+            ({"auto_revised": True}, (1, 0), True),
+        ],
+        ids=[
+            "match-false",
+            "match-settles-pass",
+            "mismatch-true",
+            "mismatch-false",
+            "no-digest-false",
+            "no-digest-true",
+            "no-digest-pass",
+        ],
+    )
+    def test_interrupted_hold_rule(self, review, interrupted, held):
+        import submit
+
+        digest = self._digest(self.EDIT)
+        if review.get("reviewed_body_sha256") == "MATCH":
+            review = {**review, "reviewed_body_sha256": digest}
+        result = submit._interrupted_hold(review, interrupted, digest, self.CMD)
+        assert (result is not None) == held
+
+    @pytest.mark.parametrize(
+        "prior,expected",
+        [
+            (None, "R"),
+            ("", "R"),
+            ("Customer legal review", "Customer legal review; R"),
+            ("Revision interrupted: old", "R"),
+            ("Customer legal review; Revision interrupted: old", "Customer legal review; R"),
+        ],
+    )
+    def test_with_prior_reason(self, prior, expected):
+        import submit
+
+        assert submit._with_prior_reason(prior, "R") == expected
+
+    def test_body_sha256_normalises_like_body_changed(self):
+        import jira_utils
+
+        body = "## Problem\n\nText.\n"
+        digest = jira_utils.body_sha256(body)
+        assert len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+        assert jira_utils.body_sha256(f"---\nrfe_id: RFE-001\n---\n\n{body}\n\n") == digest
+        assert jira_utils.body_sha256(f"<!-- note -->\n{body}") == digest
+        assert jira_utils.body_sha256("## Problem\n\nOther.\n") != digest
+
+    def test_the_schema_accepts_only_a_hex_digest(self):
+        import artifact_utils
+
+        base = {
+            "rfe_id": "RHAIRFE-1234",
+            "score": 9,
+            "pass": True,
+            "recommendation": "submit",
+            "feasibility": "feasible",
+            "scores": {
+                "what": 2,
+                "why": 2,
+                "open_to_how": 2,
+                "not_a_task": 2,
+                "right_sized": 1,
+            },
+        }
+        assert artifact_utils.validate(dict(base), "rfe-review") == []
+        ok = {**base, "reviewed_body_sha256": self._digest(self.EDIT)}
+        assert artifact_utils.validate(ok, "rfe-review") == []
+        for bad in ("not-a-digest", self._digest(self.EDIT).upper(), "0" * 63):
+            errors = artifact_utils.validate({**base, "reviewed_body_sha256": bad}, "rfe-review")
+            assert errors, bad
+        defaults = artifact_utils.apply_defaults(dict(base), "rfe-review")
+        assert "reviewed_body_sha256" not in defaults  # no default: reviews stay byte-identical
+
+
 class TestReportCommandArgv:
     """_generate_reports spawns generate_run_report.py and generate_review_pdf.py.
 

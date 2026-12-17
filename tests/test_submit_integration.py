@@ -1145,6 +1145,131 @@ class TestInterruptedRevisionHold:
         assert "Rewritten" in self._desc_text(issue)
         assert "rfe-creator-auto-revised" in issue["fields"]["labels"]
 
+    # ── #366: the review records which text it scored (reviewed_body_sha256) ──────────
+
+    @staticmethod
+    def _stamp(art_dir, body, review="rfe-reviews/RHAIRFE-1234-review.md"):
+        """Record on the review the digest of ``body``, as the review stamp records the text
+        the assess agent scored."""
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+        import jira_utils
+
+        path = os.path.join(art_dir, review)
+        with open(path) as f:
+            text = f.read()
+        stamp = f"reviewed_body_sha256: {jira_utils.body_sha256(body)}\n"
+        _write(path, text.replace("needs_attention:", f"{stamp}needs_attention:", 1))
+
+    @_HOLD_SWITCHES
+    def test_a_reviewed_human_revision_is_published(self, art_dir, jira, hold_switch):
+        """A person edited the body (auto_revised false) and a re-review scored exactly that
+        text: the description update the hold refused before #366 goes through."""
+        self._seed(art_dir, jira, auto_revised="false")
+        self._stamp(art_dir, self.REWRITE)
+        r = _run_submit(art_dir, jira.url, [hold_switch])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted" not in r.stdout
+        assert "RHAIRFE-1234: Updated" in r.stdout
+        issue = jira.get("RHAIRFE-1234")
+        assert "Rewritten" in self._desc_text(issue)
+        assert "rfe-creator-needs-attention" not in issue["fields"]["labels"]
+        assert self._attention_comments(jira) == []
+        fm = _read_frontmatter(f"{art_dir}/rfe-reviews/RHAIRFE-1234-review.md")
+        assert fm.get("error") is None
+
+    @_HOLD_SWITCHES
+    def test_a_body_changed_after_its_review_is_held(self, art_dir, jira, hold_switch):
+        self._seed(art_dir, jira, auto_revised="false")
+        self._stamp(art_dir, "## Problem\n\nThe text the review scored.\n")
+        r = _run_submit(art_dir, jira.url, [hold_switch])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (body differs from the reviewed text)" in r.stdout
+        assert "RHAIRFE-1234: Updated" not in r.stdout
+        issue = jira.get("RHAIRFE-1234")
+        assert "Original content." in self._desc_text(issue)
+        assert "rfe-creator-needs-attention" in issue["fields"]["labels"]
+        assert len(self._attention_comments(jira)) == 1
+        fm = _read_frontmatter(f"{art_dir}/rfe-reviews/RHAIRFE-1234-review.md")
+        assert fm["pass"] is False
+        assert fm["error"] == (
+            "revision_interrupted: body differs from the reviewed text"
+            " (reviewed_body_sha256 mismatch)"
+        )
+        assert "differs from the reviewed text" in fm["needs_attention_reason"]
+
+    def test_a_rewrite_cut_off_before_its_re_review_is_still_held(self, art_dir, jira):
+        """The #210 guard is not weakened: a revise pass cut off after its body edit leaves
+        the digest of the text before the rewrite, which does not match."""
+        self._seed(art_dir, jira, auto_revised="false")
+        self._stamp(art_dir, self.ORIGINAL)
+        r = _run_submit(art_dir, jira.url, ["--auto-approve"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted" in r.stdout
+        assert "RHAIRFE-1234: Updated" not in r.stdout
+        assert "Original content." in self._desc_text(jira.get("RHAIRFE-1234"))
+
+    def test_an_unreadable_review_holds_a_changed_body(self, art_dir, jira):
+        """A present review that does not pass the schema (here, a consumer's view of a field
+        it does not know) says nothing about which text was scored: held, recorded, and
+        redone by the next run."""
+        self._seed(art_dir, jira, auto_revised="false")
+        path = f"{art_dir}/rfe-reviews/RHAIRFE-1234-review.md"
+        with open(path) as f:
+            text = f.read()
+        _write(path, text.replace("needs_attention:", "reviewed_body_sha256: x\nneeds_attention:"))
+        r = _run_submit(art_dir, jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (review unreadable)" in r.stdout
+        assert "RHAIRFE-1234: Updated" not in r.stdout
+        assert "Original content." in self._desc_text(jira.get("RHAIRFE-1234"))
+        fm = _read_frontmatter(path)
+        assert fm["pass"] is False
+        assert fm["error"].startswith("revision_interrupted:")
+
+    def test_a_switch_less_publication_lifts_an_unreadable_review_hold(self, art_dir, jira):
+        """The interactive submit the hold's comment recommends lifts a hold recorded on a
+        review the schema rejects like any other: the record is read and cleared without
+        the schema check, the label comes off, and the report counts a submission as the
+        snapshot says (RHAIFIRST-571)."""
+        self._seed(art_dir, jira, auto_revised="false")
+        path = f"{art_dir}/rfe-reviews/RHAIRFE-1234-review.md"
+        with open(path) as f:
+            text = f.read()
+        _write(path, text.replace("needs_attention:", "reviewed_body_sha256: x\nneeds_attention:"))
+        snap_path = self._write_snapshot(art_dir, processed=False)
+        r = _run_submit(art_dir, jira.url, ["--hold-interrupted"])
+        assert r.returncode == 0, r.stderr
+        assert "revision interrupted (review unreadable)" in r.stdout
+        assert jira.get("RHAIRFE-1234")["fields"]["labels"] == ["rfe-creator-needs-attention"]
+
+        r = _run_submit(
+            art_dir,
+            jira.url,
+            ["--generate-report", "--report-timestamp", "20261216-130000"],
+        )
+        assert r.returncode == 0, r.stderr
+        assert "RHAIRFE-1234: Updated" in r.stdout
+        assert "RHAIRFE-1234: Revision hold lifted" in r.stdout
+        issue = jira.get("RHAIRFE-1234")
+        assert "Rewritten" in self._desc_text(issue)
+        assert issue["fields"]["labels"] == []
+        assert len(self._attention_comments(jira)) == 1  # the hold's comment stays as history
+        fm = _read_frontmatter(path)
+        assert fm.get("error") is None
+        assert fm["needs_attention"] is False
+        assert fm.get("needs_attention_reason") is None
+        assert fm["pass"] is False
+        assert fm["reviewed_body_sha256"] == "x"  # the rest of the review is left as it was
+        assert _read_frontmatter(f"{art_dir}/rfe-tasks/RHAIRFE-1234.md")["status"] == "Submitted"
+        with open(snap_path) as f:
+            snap = yaml.safe_load(f)
+        assert snap["issues"]["RHAIRFE-1234"]["processed"] is True
+        with open(f"{art_dir}/auto-fix-runs/20261216-130000.yaml") as fh:
+            report = yaml.safe_load(fh)
+        (entry,) = [e for e in report["per_rfe"] if e["id"] == "RHAIRFE-1234"]
+        assert "blocked_reason" not in entry
+        assert report["results"]["blocked"] == 0
+
 
 class TestSecondPassInterruptedHold:
     """AISDLC-275: REASSESS_RESTORE puts ``auto_revised: true`` back before REASSESS_REVISE,
