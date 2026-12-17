@@ -5,6 +5,7 @@ Three groups: the template language on a synthetic skeleton, the shipped skeleto
 regeneration applied, pinned readably so a later skeleton edit cannot silently undo them.
 """
 
+import ast
 import copy
 import json
 import os
@@ -18,6 +19,7 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import artifact_utils  # noqa: E402
 import generate_eval_config as gen  # noqa: E402
 import type_registry  # noqa: E402
 
@@ -374,6 +376,19 @@ class TestDerivedValues:
         )
         with pytest.raises(gen.GenerateError, match="extra_rules\\[0\\]"):
             gen.derived_values(desc, gen.flatten(_fragment()))
+
+    def test_attention_sources_are_pinned_to_the_schema_enum(self):
+        """The per-type list the generator derives and the review schema's enum
+        (artifact_utils._NEEDS_ATTENTION_SOURCE_ENUM) are two sources of truth: every type's
+        list is a subset of the enum, and together the types cover all of it."""
+        enum = set(artifact_utils._NEEDS_ATTENTION_SOURCE_ENUM)
+        union = set()
+        for name in REG.names():
+            derived = gen.derived_values(REG.get(name), gen.flatten(_fragment(name)))
+            sources = set(ast.literal_eval(derived["needs_attention_sources_py"]))
+            assert sources <= enum, (name, sources - enum)
+            union |= sources
+        assert union == enum
 
     def test_missing_pairwise_prompt_is_an_error(self, tmp_path):
         root = tmp_path / "types"

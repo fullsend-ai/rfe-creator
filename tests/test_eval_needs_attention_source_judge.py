@@ -76,8 +76,9 @@ def test_no_reviews_fails(type_name):
     wrapped = "def _check(outputs):\n" + textwrap.indent(_check_body(config_path), "    ")
     ns = {}
     exec(compile(wrapped, f"<check:{JUDGE}>", "exec"), ns)  # noqa: S102
-    passed, _ = ns["_check"](outputs={"files": {}})
+    passed, msg = ns["_check"](outputs={"files": {}})
     assert passed is False
+    assert "No review files" in msg
 
 
 @both_types
@@ -99,7 +100,11 @@ def test_flag_without_source_fails_and_names_the_file(type_name):
     passed, msg = _run(
         type_name,
         {"needs_attention": False},
-        {"needs_attention": True, "needs_attention_reason": "WHY scored 0: no business case"},
+        {
+            "needs_attention": True,
+            "error": None,
+            "needs_attention_reason": "WHY scored 0: no business case",
+        },
     )
     assert passed is False
     assert "-001-review.md" in msg and "without needs_attention_source" in msg
@@ -209,11 +214,14 @@ def test_reconcile_flag_is_exempt(type_name, scores, auto_revised, cycles):
 
 @both_types
 def test_reconcile_wording_inside_agent_prose_is_not_exempt(type_name):
-    passed, _ = _run(
+    passed, msg = _run(
         type_name,
         {
             "needs_attention": True,
-            "needs_attention_reason": "The title is wrong. Failing and not auto-revised: WHY",
+            "needs_attention_reason": (
+                "The title is wrong. Failing and not auto-revised: WHY scored 0/2."
+            ),
         },
     )
     assert passed is False
+    assert "without needs_attention_source" in msg

@@ -892,7 +892,7 @@ stays byte-identical:
 
 | Field | Values | Written by |
 |---|---|---|
-| `needs_attention_source` | `feasibility`, `alignment`, `rubric`, `classification`, `agent` | The review agent, whenever it sets `needs_attention=true` (`.claude/skills/rfe-review/prompts/review-agent.md` Step 4, rules in `types/<t>/prompts/review-rules.md`). Scripts that raise the flag themselves (`pipeline_state.py`, `verify_phase.py`, `reconcile_reviews.py`, `submit.py` holds) leave it unset |
+| `needs_attention_source` | `feasibility`, `alignment`, `rubric`, `classification`, `agent` | The review agent, whenever it sets `needs_attention=true` (`.claude/skills/rfe-review/prompts/review-agent.md` Step 4, rules in `types/<t>/prompts/review-rules.md`), and the revise agent when it raises the flag (`.claude/skills/rfe-review/prompts/revise-agent.md` Step 5, rules in `types/<t>/prompts/revise-rules.md`). Scripts that raise the flag themselves (`pipeline_state.py`, `verify_phase.py`, `reconcile_reviews.py`, `submit.py` holds) leave it unset |
 | `needs_attention_dimension` | one of the type's `schema.review.score_fields` (the schema enum follows the descriptor) | The review agent, when the source is `feasibility` or `rubric`; a prescriptive-HOW feasibility note is `open_to_how` |
 
 A `classification` source always comes with `recommendation: reclassify` (and so does the
@@ -910,6 +910,10 @@ cleared. A feasibility flag whose reason also carries a classification sentence 
 to source `classification` (that sentence as the only reason, the dimension removed) instead of
 being cleared — see N8 in
 `docs/state-machine/pipeline-correctness-reference.md`.
+
+The eval check `needs_attention_source_recorded` accepts only the type's declared dimensions plus
+`rubric`, `classification` and `agent` (no `alignment` on an RFE review), while the schema enum
+stays the shared five values.
 
 ## Generated eval configs (§4.5)
 

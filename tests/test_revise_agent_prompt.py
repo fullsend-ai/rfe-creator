@@ -60,6 +60,7 @@ class TestFrontmatterSetIsLast:
         assert "-review.md" in last
         assert "auto_revised=true" in last
         assert "needs_attention=<true/false>" in last
+        assert "needs_attention_source=" in last
         assert "needs_attention_reason=" in last
         # Only this one command sets the flag: FIXUP owns the correction.
         assert sum("auto_revised=" in c for c in commands) == 1

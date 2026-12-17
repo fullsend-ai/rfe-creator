@@ -6,11 +6,11 @@
 
 **Right-sizing is a recommendation, never auto-applied.** If right_sized scored 0 or 1, do NOT remove acceptance criteria or capabilities to force a different shape.
 
-**Do not invent missing evidence.** If WHY is flagged for missing named customers, do not fabricate evidence — set `needs_attention=true` in Step 5 so the author is notified.
+**Do not invent missing evidence.** If WHY is flagged for missing named customers, do not fabricate evidence — set `needs_attention=true` in Step 5 with `needs_attention_source=rubric` and `needs_attention_dimension=why` so the author is notified.
 
 For each criterion the assessor flagged:
 - **Open to HOW**: Reframe flagged sections to remove prescriptive framing while preserving useful context
-- **WHY**: Strengthen with available evidence; if gaps remain, set `needs_attention=true` in Step 5 so the author is notified
+- **WHY**: Strengthen with available evidence; if gaps remain, set `needs_attention=true` in Step 5 with `needs_attention_source=rubric` and `needs_attention_dimension=why` so the author is notified
 - **Right-sized**: Report only — do not split or remove scope
 - **WHAT / Not a task**: Follow assessor guidance if provided
 

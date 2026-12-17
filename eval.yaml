@@ -646,9 +646,9 @@ judges:
       naming one of the type's score fields. check_revised.py clears a flag
       after a revision only when its source is `feasibility`, and the run
       report reads the source, so a missing one goes unnoticed by the
-      other checks (they read the flag and the reason only). A flag a
-      script raised itself carries no source by design (types/README.md):
-      a review with `error` set (an agent failure, a reconcile failure, a
+      other checks (they read the flag and the reason only). The review
+      and revise agents record the source; a script leaves it unset
+      (types/README.md): a review with `error` set (an agent failure, a reconcile failure, a
       submit hold) and the cap-exhausted flag of reconcile_reviews.py (its
       reason `Still failing after auto-revision (N reassess cycles): …` or
       `Failing and not auto-revised: …`) are exempt. A review without the
@@ -1454,6 +1454,15 @@ thresholds:
   # time reads differently from a missed flag.
   needs_attention_expectation:
     min_pass_rate: 1.0
+  # needs_attention_source_recorded: 1.0 by design, as the sibling consistency gates: the rules say the source
+  # is recorded whenever the flag is set, and one source-less flag is exactly
+  # the defect #367 reports. Exempt: a review with `error` set, and the
+  # cap-exhausted flag reconcile_reviews.py raises (its reason text). Measured
+  # before the revise agent recorded the source: 2026-12-15 opus-4-6/high 27/29
+  # and opus-5-5/medium 28/29, 2026-12-14 opus-4-6 27/29 and opus-5-5/medium
+  # 29/29; every miss was the revise agent's cycle-0 no-edits flag (case-021,
+  # case-025); case-023/024 were the reconcile's and exempt. First baseline
+  # with the revise-agent rule: pending.
   needs_attention_source_recorded:
     min_pass_rate: 1.0
   # revision_coverage: with 29 cases of which 6 are tagged revision-expected (case-021 to

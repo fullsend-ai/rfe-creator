@@ -207,3 +207,10 @@ threshold_notes:
     the classification sentence appended, types/initiative/prompts/review-rules.md)
     is covered because the predicate reads the sentence, not only the source;
     the type rule alignment=weak requires needs_attention=true is unchanged.
+  needs_attention_source_recorded: |
+    1.0 by design, as the sibling consistency gates: the rules say the source
+    is recorded whenever the flag is set, and one source-less flag is exactly
+    the defect #367 reports. Exempt: a review with `error` set, and the
+    cap-exhausted flag reconcile_reviews.py raises (its reason text). No full
+    Initiative run measured; quick run 2026-12-16 (eval pipeline 3209255670)
+    2/2.
