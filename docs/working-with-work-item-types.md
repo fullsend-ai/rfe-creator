@@ -197,7 +197,7 @@ several members the clause is what picks the member.
 ### Labels in Jira
 
 The pipeline sets these labels on the tickets it creates or updates. They are exact strings;
-the last three rows are the ones a human sets or clears.
+the last four rows are the ones a human sets or clears.
 
 | Meaning | RFE | Initiative |
 |---|---|---|
@@ -213,6 +213,7 @@ the last three rows are the ones a human sets or clears.
 | Keep this ticket out of batch runs for good (set by a human) | `rfe-creator-ignore` | `initiative-ignore` |
 | Parked after a split failed partway (a human removes it) | `rfe-creator-split-quarantine` | `initiative-split-quarantine` |
 | You confirmed the type; the review stops suggesting another one (set by a human; takes effect at the next review of the ticket, not on its own) | `rfe-creator-type-confirmed` | `initiative-type-confirmed` |
+| Put an item back into batch runs after you moved it to Stakeholder review or Approved, which intake leaves alone (set by a human) | `rfe-creator-readmit` | none |
 
 ## When the wrong type was picked
 

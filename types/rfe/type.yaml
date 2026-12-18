@@ -70,6 +70,7 @@ conventions:
     auto_revised: rfe-creator-auto-revised              # submit.py:725; split_submit.py:654 (Q11)
     split_result: rfe-creator-split-result              # split_submit.py:638 (Q11)
     split_original: rfe-creator-split-original          # split_submit.py:807 (dry-run text), :813 (Q11)
+    readmit: rfe-creator-readmit                        # set by a human, never by a script: re-admits an item in a snapshot.intake_excluded_statuses status to the intake JQL (snapshot_fetch.intake_status_clause, #358)
     feasibility:                                        # submit.py:78-82 (values); split_submit.py:161-166 (composed); key order == rfe-review feasibility enum
       feasible: rfe-creator-feasibility-pass
       infeasible: rfe-creator-feasibility-fail
@@ -123,6 +124,7 @@ snapshot:
   prefix: "issue-snapshot-"                             # snapshot_fetch.py:60; defaults :142,:163,:281. Q16: submit.py:74 holds "" as a SENTINEL for this default (:672-673,:1170-1171) — a grandfathered projection ('' if type == rfe else prefix), never compare literally
   report_prefix: ""                                     # generate_run_report.py:30 output_prefix; bootstrap_snapshot.py:45; submit.py:325 — grandfathered empty (rfe only)
   results_subdir: ""                                    # clone_results_repo.py sparse set (DATA_REPO_TYPES); autofixer push-results.py / restore-artifacts.sh via `type_registry.py get` — grandfathered root (rfe only): the results repository's run history and the production `latest` live at its root (AISDLC-202)
+  intake_excluded_statuses: [Stakeholder review, Approved]   # snapshot_fetch.intake_status_clause (snapshot + bootstrap intake JQL): Jira statuses a person advanced the item to are left alone unless it carries conventions.labels.readmit (#358, RHAIRFE-4063)
 reporting:
   item_key: per_rfe                                     # generate_run_report.py:29; bootstrap_snapshot.py:46
   criterion_labels: { what: WHAT, why: WHY, open_to_how: HOW, not_a_task: Not-a-task, right_sized: Right-sized }   # generate_review_pdf.py:31-37 (key order = display order)

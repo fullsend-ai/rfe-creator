@@ -377,6 +377,7 @@
         "split_result": { "$ref": "#/$defs/label", "description": "Set on split children. Default <prefix>-split-result." },
         "split_original": { "$ref": "#/$defs/label", "description": "Set on a split parent when it is closed. Default <prefix>-split-original." },
         "opt_in": { "$ref": "#/$defs/label", "description": "Opt-in label: when present, production selects only items carrying it; its readers (the autofixer's selection JQL, any downstream intake) should take it from the registry — type_registry.py get <type> conventions.labels.opt_in — rather than copy the string. Absent = every item of the type is in scope. Initiative: initiative-autofix-opt-in (AISDLC-205). No rfe-creator script reads it." },
+        "readmit": { "$ref": "#/$defs/label", "description": "Set by a human: re-admits an item whose status is one of snapshot.intake_excluded_statuses to the snapshot/bootstrap intake (snapshot_fetch.intake_status_clause). Absent = no override; an item in an excluded status is then left alone until a person moves it out. No default is composed. rfe: rfe-creator-readmit." },
         "feasibility": {
           "type": "object",
           "required": ["feasible", "infeasible", "indeterminate"],
@@ -677,7 +678,14 @@
         "prefix": { "type": "string", "minLength": 1, "pattern": "^[a-z][a-z0-9-]*-$", "description": "Snapshot file prefix. Never empty; the cross-type lint requires prefixes to be pairwise not prefix-of-each-other." },
         "report_prefix": { "type": "string", "pattern": "^([a-z][a-z0-9-]*-)?$", "description": "Run-report filename prefix (generate_run_report output_prefix, bootstrap_snapshot). '' is grandfathered for type rfe only." },
         "results_subdir": { "type": "string", "pattern": "^([a-z][a-z0-9-]*)?$", "description": "Subtree of the shared results repository that holds this type's runs (<subdir>/<run>/ and <subdir>/latest). '' is the repository root, grandfathered for type rfe only; every other type names its subtree <type>-<project lowercased> (initiative-rhaistrat); a member of a type family names it after itself - its name already carries the project (<family>-<project>), so a second deployment of one family's judgement against another Jira project gets a subtree of its own. The cross-type lint requires non-empty values to be unique and refuses the reserved names latest, test-data and test-run. Starts with a letter, so a subtree name can never parse as a YYYYMMDD-HHMMSS run name. Read by clone_results_repo.py (DATA_REPO_TYPES) and by the autofixer's push-results.py / restore-artifacts.sh through `type_registry.py get`." },
-        "processed_gate": { "type": "string", "minLength": 1, "description": "RESERVED. How a kind with mode none decides an input was already processed (e.g. remote_children)." }
+        "processed_gate": { "type": "string", "minLength": 1, "description": "RESERVED. How a kind with mode none decides an input was already processed (e.g. remote_children)." },
+        "intake_excluded_statuses": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Tracker status NAMES a person advances an item to (e.g. Stakeholder review, Approved) that the snapshot/bootstrap intake JQL leaves alone (snapshot_fetch.intake_status_clause): the hard filter appends `status not in (...)`, OR'ed with `labels = <conventions.labels.readmit>` when the type declares that label, so a human can re-admit one item explicitly. Optional: absent = every status outside the Done category is intake, as before (issue #358, RHAIRFE-4063)."
+        }
       },
       "if": { "properties": { "mode": { "const": "none" } }, "required": ["mode"] },
       "then": { "required": ["processed_gate"], "not": { "required": ["prefix"] } },

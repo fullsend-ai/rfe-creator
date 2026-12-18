@@ -1153,6 +1153,8 @@ class TestSnapshotAndBootstrap:
         for source in (snap_src, boot_src):
             assert 'f"({args.jql}) AND statusCategory != Done "' in source
             assert 'f"AND (labels not in ({excluded}) OR labels is EMPTY)"' in source
+            # snapshot.intake_excluded_statuses + labels.readmit (#358), one builder
+            assert 'f"{intake_status_clause(args.type)}"' in source
         assert "updated_jql = f'{jql} AND updated >= \"{run_jql_ts}\"'" in boot_src
 
     def test_run_report_reader_path_is_report_prefix_plus_run(self, ctx, tmp_path):
@@ -3427,6 +3429,7 @@ EXTENSION_POINTS = [
     r"^companions\.comments$",
     r"^batch\.extra_fields",
     r"^snapshot\.(prefix|report_prefix|results_subdir)$",
+    r"^snapshot\.intake_excluded_statuses$",  # optional: absent = no status held (#358)
     r"^conventions\.(type_label|label_prefix|comment_prefix|removed_context_preamble|query_default|parent_key_patterns)",
     r"^conventions\.labels\.",
     r"^schema\.task\.extra_fields",

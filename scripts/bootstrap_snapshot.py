@@ -43,6 +43,7 @@ from snapshot_fetch import (
     _fetch_paginated,
     compute_content_hash,
     fetch_all_issues,
+    intake_status_clause,
     jql_binding_conflict,
 )
 
@@ -509,6 +510,7 @@ def main():
     jql = (
         f"({args.jql}) AND statusCategory != Done "
         f"AND (labels not in ({excluded}) OR labels is EMPTY)"
+        f"{intake_status_clause(args.type)}"
     )
     print(f"JQL: {jql}", file=sys.stderr)
 
